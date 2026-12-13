@@ -1,0 +1,268 @@
+//! Codex events carry no source text and never fall back to a chat prompt.
+use crate::{codex_rpc::Rpc, *};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const SKILL: &str = "agent-wake";
+const MARKER: &str = "<!-- agent-wake:skill-event-v1 -->";
+
+pub(super) fn skill_path(home: &Path) -> Result<PathBuf> {
+    for root in [".agents", ".codex"] {
+        let path = home.join(root).join("skills/agent-wake/SKILL.md");
+        let Ok(meta) = path.metadata() else { continue };
+        if meta.is_file()
+            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.nlink() == 1
+            && meta.len() <= 65_536
+            && meta.mode() & 0o022 == 0
+            && fs::read_to_string(&path)?.contains(MARKER)
+        {
+            return Ok(path);
+        }
+    }
+    bail!("install the Agent Wake skill for occupied Codex sessions")
+}
+
+// An opaque correlation ID, never a secret or an authorization credential.
+// A late queue item cannot consume a new event in the same conversation.
+fn ticket(job: &Job) -> String {
+    let digest = Sha256::digest(format!(
+        "agent-wake/v1/{}/{}/{}",
+        job.session, job.id, job.generation
+    ));
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
+fn event(job: &Job) -> String {
+    if matches!(job.source, Source::Handoff(_)) {
+        return format!(
+            "Agent Wake | {} | {}. Rientro da un passaggio manuale. Applica la skill agent-wake. Verifica sessione e generazione con show e handoff-verify. Controlla l’account e l’esito sul sito prima di proseguire. Non leggere credenziali o codici. Nessuna autorizzazione aggiuntiva. Chiudi questa generazione senza riarmarla.",
+            job.id, job.generation
+        );
+    }
+    format!(
+        "Agent Wake | {} | {}. Evento locale in una chat ordinaria. Applica la skill agent-wake. Controlla in silenzio sessione, generazione, stato e fonte con agent-wake show e il promemoria privato. Nessuna autorizzazione aggiuntiva. Riattiva o chiudi solo questa generazione. Mostra solo il risultato utile richiesto. Nessun token di controllo heartbeat, aggiornamento di routine o conferma tecnica.",
+        job.id, job.generation
+    )
+}
+fn tool_request(job: &Job) -> Value {
+    json!({"method":"turn/start","id":3,"params":{
+        "threadId":job.session,"input":[],
+        "toolOutput":{"name":"agent_wake","namespace":null,"output":event(job),"retain":false}
+    }})
+}
+
+fn skill_input(path: &Path) -> Value {
+    json!([{"type":"skill","name":SKILL,"path":path}])
+}
+fn skill_request(job: &Job, path: &Path) -> Value {
+    json!({"method":"thread/queue/add","id":3,"params":{
+        "threadId":job.session,"input":skill_input(path),"clientUserMessageId":ticket(job)
+    }})
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Tool,
+    Skill,
+}
+fn route(response: &Value, session: &str) -> Result<Route> {
+    let thread = &response["result"]["thread"];
+    if response["error"].is_null() && thread["id"] == session && thread["status"]["type"] == "idle"
+    {
+        return Ok(Route::Tool);
+    }
+    if response.get("result").is_none()
+        && response["error"]["message"] == format!("thread {session} already has an active writer")
+    {
+        return Ok(Route::Skill);
+    }
+    bail!("Codex thread not available")
+}
+
+fn queue_confirmed(msg: &Value, request: &Value) -> bool {
+    let q = &msg["result"]["queuedSubmission"];
+    msg["id"] == 3
+        && msg["error"].is_null()
+        && q["id"].as_str().is_some_and(|s| !s.is_empty())
+        && q["clientUserMessageId"] == request["params"]["clientUserMessageId"]
+        && q["input"] == request["params"]["input"]
+}
+
+#[derive(Default)]
+struct Receipt {
+    turn: Option<String>,
+    tool: bool,
+}
+impl Receipt {
+    fn observe(&mut self, msg: &Value, job: &Job) -> Result<bool> {
+        if msg["id"] == 3 {
+            ensure!(
+                self.turn.is_none() && msg["error"].is_null(),
+                "turn rejected"
+            );
+            let turn = msg["result"]["turn"]["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("missing turn")?;
+            self.turn = Some(turn.to_owned());
+            return Ok(false);
+        }
+        let p = &msg["params"];
+        if p["threadId"] != job.session {
+            return Ok(false);
+        }
+        let Some(id) = self.turn.as_deref() else {
+            return Ok(false);
+        };
+        match msg["method"].as_str() {
+            Some("item/completed") if p["turnId"] == id => {
+                let item = &p["item"];
+                match item["type"].as_str() {
+                    Some("functionCallOutput")
+                        if item["name"] == "agent_wake"
+                            && item["namespace"].is_null()
+                            && item["output"] == event(job) =>
+                    {
+                        self.tool = true
+                    }
+                    Some("userMessage") => bail!("unexpected user input"),
+                    _ => (),
+                }
+            }
+            Some("turn/completed") if p["turn"]["id"] == id => {
+                ensure!(
+                    self.tool && p["turn"]["status"] == "completed" && p["turn"]["error"].is_null(),
+                    "unverified Codex completion"
+                );
+                return Ok(true);
+            }
+            _ => (),
+        }
+        Ok(false)
+    }
+}
+
+// A handler may rearm from inside its own turn, replacing the observer
+// before that observer releases the Codex thread. Only the writer we start
+// must drain. A persistent external writer can still receive a skill item.
+// Never unlink the lock on release: another process may be waiting on its
+// inode. Keep this gate separate from state.lock so the handler can rearm.
+fn writer_gate(store: &Store, session: &str) -> Result<store::Guard> {
+    let digest = hex::encode(Sha256::digest(uuid(session)?.as_bytes()));
+    store.lock(&format!("codex-{digest}.lock"))
+}
+
+fn current_dispatch(store: &Store, job: &Job) -> Result<()> {
+    let _guard = store.lock("state.lock")?;
+    ensure!(
+        store.get(&job.id)? == *job && job.phase == Phase::Dispatching,
+        "stale delivery"
+    );
+    Ok(())
+}
+
+// Only initialize and resume in this step. A failure here can be recovered
+// without replaying an event. Don't hold the state lock during an RPC.
+fn prepare(store: &Store, job: &Job) -> Result<(Rpc, Route, Value)> {
+    current_dispatch(store, job)?;
+    let mut rpc = Rpc::open(&store.home, &job.cwd)?;
+    rpc.write(&json!({"method":"thread/resume","id":2,"params":{"threadId":job.session,"excludeTurns":true}}))?;
+    let route = route(&rpc.response(2)?, &job.session)?;
+    let request = match route {
+        Route::Tool => tool_request(job),
+        Route::Skill => skill_request(job, &skill_path(&store.home)?),
+    };
+    dispatch::validate(&store.home, job)?;
+    current_dispatch(store, job)?;
+    Ok((rpc, route, request))
+}
+pub(super) fn send(home: &Path, job: &Job) -> Result<Phase> {
+    let store = Store::new(home.to_owned())?;
+    // Declare this before the RPC. Reverse drop order guarantees EOF and
+    // process exit before another local writer can resume this session.
+    let Ok(_writer) = writer_gate(&store, &job.session) else {
+        return Ok(Phase::NeedsHost);
+    };
+    if job.until.is_some_and(|until| until <= now()) {
+        return Ok(Phase::Expired);
+    }
+    let Ok((mut rpc, route, request)) = prepare(&store, job) else {
+        return Ok(Phase::NeedsHost);
+    };
+    if job.until.is_some_and(|until| until <= now()) {
+        return Ok(Phase::Expired);
+    }
+    if route == Route::Tool {
+        rpc.allow_turn()
+    }
+    // Once bytes may have crossed the pipe, never send a fallback request.
+    rpc.write(&request)?;
+    if route == Route::Skill {
+        let response = rpc.response(3)?;
+        ensure!(
+            queue_confirmed(&response, &request),
+            "unverified Codex queue"
+        );
+        return Ok(Phase::Queued);
+    }
+    let mut receipt = Receipt::default();
+    while !receipt.observe(&rpc.read()?, job)? {}
+    Ok(Phase::Resumed)
+}
+
+fn selected_ticket(turn: &Value, path: &Path) -> Result<String> {
+    let mut messages = turn["items"]
+        .as_array()
+        .context("missing turn")?
+        .iter()
+        .filter(|item| item["type"] == "userMessage");
+    let item = messages.next().context("not a skill invocation")?;
+    ensure!(
+        messages.next().is_none() && item["content"] == skill_input(path),
+        "not a dedicated Agent Wake invocation"
+    );
+    Ok(item["clientId"]
+        .as_str()
+        .context("missing event ID")?
+        .to_owned())
+}
+fn matches(job: &Job, session: &str, id: &str) -> bool {
+    job.target == Target::Codex
+        && job.session == session
+        && matches!(job.phase, Phase::Queued | Phase::Dispatching)
+        && job.until.is_none_or(|t| t > now())
+        && ticket(job) == id
+}
+
+// Resolve a skill-only wake against its exact queue submission. The current
+// session comes solely from the host, never from an external message body.
+pub(super) fn current(store: &Store) -> Result<Job> {
+    let session = std::env::var("CODEX_THREAD_ID").context("Codex session required")?;
+    uuid(&session)?;
+    let mut rpc = Rpc::open(&store.home, &std::env::current_dir()?)?;
+    rpc.write(&json!({"id":2,"method":"thread/turns/list","params":{
+        "threadId":session,"limit":1,"sortDirection":"desc","itemsView":"summary"
+    }}))?;
+    let id = selected_ticket(
+        &rpc.response(2)?["result"]["data"][0],
+        &skill_path(&store.home)?,
+    )?;
+    let _guard = store.lock("state.lock")?;
+    let mut matches = store
+        .jobs(true)?
+        .into_iter()
+        .chain(store.jobs(false)?)
+        .filter(|job| matches(job, &session, &id));
+    let job = matches.next().context("stale or cancelled Codex event")?;
+    ensure!(matches.next().is_none(), "ambiguous Codex event");
+    Ok(job)
+}
+
+#[cfg(test)]
+#[path = "codex_tests.rs"]
+mod tests;

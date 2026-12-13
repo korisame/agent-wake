@@ -1,0 +1,5 @@
+/target/
+/work/
+/.engineering-hygiene.lock
+/Agent-Wake-*-source.tar.gz*
+/.DS_Store

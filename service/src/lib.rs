@@ -1,0 +1,13 @@
+//! Passive source readers and private IPC shared by the two executables.
+//! No model invocations, shell commands or network services here.
+pub mod events;
+pub mod handoff;
+pub mod ipc;
+mod journal;
+mod mail;
+pub mod mailset;
+pub mod process;
+pub mod quiet;
+pub mod sources;
+pub mod turn;
+mod usage;

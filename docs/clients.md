@@ -1,0 +1,141 @@
+# Clients and session delivery
+
+A **source** tells Agent Wake what to observe. A **target** determines who receives the event. They can be different clients, and only the delivery step needs a model. Choose one delivery strategy per event.
+
+| Client tested | Observe a final turn | Wait in a running turn | Start or queue a new turn |
+| --- | --- | --- | --- |
+| Codex CLI 0.177.1 and desktop | Live | Live MCP | Live tool-result path and desktop queue. The desktop can still display native work indicators |
+| Antigravity CLI 1.5.30 | Live | Live MCP | Live on two model families. The conversation shows `Agent Wake` |
+| Hermes 0.23.0 | Live | Live MCP | Live, dedicated local oneshot. The conversation shows `Agent Wake` |
+| Claude Code 2.1.245 | Live local transcript | Live stdio discovery and tool call with a test backend | No direct adapter or inference backend in this project |
+| Antigravity desktop 2.40.0 | Live, two generations in the same conversation | Depends on the host | No direct adapter |
+| Antigravity IDE | Parser fixture | Depends on the host | No direct adapter |
+
+“Live” describes the versions and paths exercised on one Mac. These are independent tests. None of these vendors guarantees the stability of private transcript or index schemas.
+
+For every client, [set the stopping condition](recipes.md#stopping-at-the-goal) when registering. A count limit is enforced by the local service. A semantic goal still requires checking the original source. After completion, close the specific generation, including any redundant waits for that same task. MCP stays read-only.
+
+## Discover waits in other skills
+
+Preview [local integration](skill-links.md) for the client that owns the skills. A link is a short instruction about a suitable event in an existing workflow. Session delivery, the availability of an inference backend and the operating system's privacy permissions still need separate verification.
+
+## One tool for one generation
+
+Use this route if the active agent can call a blocking tool. It avoids sending a synthetic user prompt or creating another model turn. A client may still display that tool call.
+
+1. Register a watch. Capture the ID and generation from the response and keep them private.
+2. Generate **one** client configuration below. The command prints to stdout. It does not install a server globally, grant permission or change accounts.
+3. Allow only the local server's `wait_for_event` tool if the client requires permission. Ask the agent to call it once with `{}`. Keep the client's own timeout longer than the wait.
+4. Trigger the event from a separate producer. Confirm `matched` for this generation and verify the underlying result. Close or rearm from the CLI.
+
+```sh
+umask 077
+arm=$(agent-wake watch --target wait --until "$(($(date +%s)+600))" signal "work-$(uuidgen)")
+id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
+gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
+```
+
+Run the command for your client. Keep these fragments in a private shell. Before starting a real agent, verify its account, model, quota and enabled tools.
+
+### Codex
+
+```sh
+cfg=$(agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config codex)
+codex -c "$cfg"
+```
+
+The result is a single TOML override with a longer client tool timeout. Pass it as one argument. The same override works with `codex exec -c "$cfg"`. See the [Codex MCP guide](https://developers.openai.com/codex/mcp/).
+
+### Claude Code
+
+```sh
+cfg=$(agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config claude)
+claude --strict-mcp-config --mcp-config "$cfg"
+```
+
+This supplies a scoped stdio tool. Claude Code still needs its own working login or a provider supported by the client. The package does not provide model access. See [Claude Code MCP](https://code.claude.com/docs/en/mcp) and [gateway support](https://code.claude.com/docs/en/llm-gateway).
+
+### Antigravity CLI
+
+In a **new disposable workspace**, create a private project setting. If a settings file already exists, preserve it and use a separate workspace.
+
+```sh
+(
+  set -eu
+  umask 077
+  project=$(mktemp -d)
+  cd "$project"
+  mkdir .agents
+  trap 'rm -f .agents/mcp_config.json' EXIT
+  agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config agy >.agents/mcp_config.json
+  agy --sandbox --disable-slash-commands --settings '{"useG1Credits":false}'
+)
+```
+
+For an explicitly approved noninteractive invocation, an exact allow rule for `mcp(agent_wake/wait_for_event)` can be scoped to that invocation. Preserve all unrelated restrictions. Check tool completion as well as overall status. A headless response can report success alongside denied tool actions. See [MCP configuration](https://antigravity.google/docs/mcp/?tab=cli), [permissions](https://antigravity.google/docs/permissions/?tab=cli) and [credit settings](https://antigravity.google/docs/cli/credits/).
+
+### Hermes
+
+```sh
+agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config hermes
+```
+
+The output is a JSON object accepted as YAML. Use its `mcp_servers.agent_wake` entry only in a dedicated local profile. Keep the Mac user's `HOME` so the child can see the same watch. Verify the tool with `hermes mcp test agent_wake` in that profile. Avoid modifying a shared gateway or relaying notifications to external channels. Remove the entry when finished.
+
+### Other clients and outcomes
+
+Execute the absolute path to the CLI over [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio), with separate arguments `mcp --id "$id" --generation "$gen" --timeout 45`. The adapter implements the tool-only subset of the 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25 handshake protocols, plus 2026-07-28 discovery. It accepts a single pending tool call per connection. Clients cannot enumerate, change or close watches through this interface.
+
+The text content contains a small JSON result such as `{"state":"matched","generation":1,"ending":"completed"}`. `ending` can be null. A match with `failed` or `interrupted` is a reason to investigate. The other states are `timeout`, `expired`, `needs_host`, `failed` and `unavailable`. A stale generation cannot consume a newer one. A tool timeout, cancellation or lost connection leaves the local registration available. Check `show`, then reconnect or use `await`. Update the MCP configuration after a rearm.
+
+For the demo producer and cleanup, run the first line while the client is waiting. Run the second only after the client has verified the result.
+
+```sh
+agent-wake emit "$id" --generation "$gen" --ending completed
+agent-wake finish "$id" --generation "$gen"
+```
+
+## One tool for several generations
+
+Register the individual sources once with `--target wait`. Keep a private mapping from slot numbers to the verified sources. Here `left` and `right` are the returned IDs, `lg` and `rg` are their respective generations, and `client` is one of `codex`, `claude`, `agy` or `hermes`.
+
+```sh
+agent-wake mcp-set --mode any --timeout 45 --config "$client" "$left@$lg" "$right@$rg"
+```
+
+Use the generated configuration for that client as above. The tool is still `wait_for_event` with `{}`. All choices are fixed by the launcher. `--mode any` covers a reply on either channel. `--mode all` waits for all results. The server takes one consistent snapshot, listens to the selected local state files and returns the ordered slots, their generations, states and typed outcomes. No source names, paths, message text, session IDs or watch IDs are returned. The launcher configuration contains the watch IDs and must remain private.
+
+Read the [group status table](recipes.md#wait-for-several-events) before using the result. A blocked member or a timeout is an MCP error with a structured report. A client timeout, cancellation or disconnect leaves all members intact. Replace the configuration after a rearm. In particular, do not register an extra copy of a direct target for this purpose.
+
+All four CLI clients made live calls to the grouped tool. Codex identified the ready slot. Antigravity waited through an incomplete file. Hermes identified an interrupted producer from a completed group. Claude Code with an isolated test backend verified both modes in the same session. These tests cover the tool interface. No inference backend is included.
+
+## Direct session delivery
+
+For waits that outlive a turn, install the [skill](../SKILL.md) and register from the original trusted working directory. Supply the verified local session ID. Do not select the newest conversation by time or title.
+
+### Codex desktop and CLI
+
+Ordinary assistant text and progress updates can appear in the desktop conversation. Heartbeat control words have no special meaning in this path. [Filter reviewed events before delivery](quiet.md) to keep routine batches out of both routes. Check unfamiliar items against the original request without posting intermediate confirmations.
+
+Use `--target codex --session "$thread"`, or omit the session inside the original `CODEX_THREAD_ID`. An active thread must exist in the local Codex index. The CLI must support the app-server features below. Verify `codex` and `codex_skill` in `doctor`.
+
+- **Idle session.** Agent Wake opens `codex app-server --stdio` and submits a tool result with empty user input. It checks thread, turn, event and completion receipts. See [app-server turn handling](https://learn.chatgpt.com/docs/app-server#start-a-turn).
+- **Another local wake during a turn.** The handler can rearm before replying. Agent Wake serializes its own clients per Codex session through a private advisory file lock. The second delivery waits until the previous client exits. It then verifies the watch and its deadline again. Other sessions and the state lock remain available.
+- **Exclusive desktop writer.** Only a specific active-writer error for the right thread enables `thread/queue/add`. The queue receives a skill selection with no text. A technical user record can still exist in the transcript. In the tested desktop build this left the visible response and standard duration markers. `current` checks the current turn, skill path and per-generation identifier. The queue is experimental and the host decides when to run it.
+- **Uncertain delivery.** A lost acknowledgement after submission requires a history check. The adapter has no fallback that pastes a long prompt into the conversation.
+
+### Antigravity CLI
+
+Use `--target agy --session "$conversation" --agy-model "$model"`. Obtain an exact ID from `agy models`. The client must be at `~/.local/bin/agy`. The service runs the unmodified CLI with its sandbox and without credit fallback. The tested client needs nonempty input. The two-word trigger is `Agent Wake`.
+
+A temporary private workspace contains instructions, event metadata and, if selected, a copy of the user's brief. The agent reads it and writes `ack.json` using native file tools. The adapter checks CLI status and denied actions, conversation, ID, generation, one-time nonce and action. `REARM` and `FINISH` apply to this generation. `SEEN` leaves handling to a local caller. A mismatched, missing or malformed receipt leaves the event uncertain. A normal exit removes the workspace. A hard crash can leave private files or provider history.
+
+### Hermes
+
+Use a dedicated local session created with `hermes --safe-mode --provider openai-codex --model "$model" --toolsets todo --usage-file "$private/usage.json" -z "$instructions"`. Set a clear rule for a future `Agent Wake` message. Verify `session_id`, provider and included billing. Run `agent-wake watch --target hermes --session "$sid" signal "$name"` in the same working directory. The client must be at `~/.local/bin/hermes`.
+
+The adapter checks a local unarchived oneshot, model, subscription metadata and workspace before and after the call. It verifies a new trigger, a persisted final answer and a matching usage receipt. Interrupted or failed turns have a short suffix. The caller must handle and close the event. No private brief, chat forwarding or external toolsets are enabled by this adapter.
+
+## Account boundaries
+
+Normal client and provider quotas apply. Check the client's settings for billable fallback before live tests. The project includes no token importer, model gateway or credential sharing. Google documents [supported ways of invoking Antigravity](https://antigravity.google/terms/). [ChatGPT plan integrations](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) have their own eligibility and support terms.

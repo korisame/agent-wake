@@ -1,0 +1,133 @@
+use crate::*;
+use std::io::{Read, Seek};
+use std::process::Stdio;
+
+pub(super) fn codex_path(home: &Path) -> Result<PathBuf> {
+    for exe in [
+        PathBuf::from(
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        ),
+        PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
+        home.join(".npm-global/bin/codex"),
+        home.join(".local/bin/codex"),
+        PathBuf::from("/opt/homebrew/bin/codex"),
+        PathBuf::from("/usr/local/bin/codex"),
+    ] {
+        if exe.is_file() {
+            return Ok(exe);
+        }
+    }
+    bail!("Codex CLI not installed")
+}
+pub fn validate(home: &Path, job: &Job) -> Result<()> {
+    ensure!(job.cwd.is_dir(), "missing session directory");
+    if let Some(key) = &job.case {
+        job.check_identity()?;
+        let root = home.join("Library/Application Support/Agent Wake/briefs");
+        let dir = root.symlink_metadata().context("missing private briefs")?;
+        let note = root
+            .join(format!("{key}.md"))
+            .symlink_metadata()
+            .context("missing private brief")?;
+        ensure!(
+            dir.is_dir()
+                && note.is_file()
+                && note.len() > 0
+                && note.len() <= 65_536
+                && note.nlink() == 1,
+            "invalid brief"
+        );
+        for m in [dir, note] {
+            // SAFETY: geteuid has no preconditions.
+            ensure!(
+                m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0,
+                "private brief required"
+            );
+        }
+    }
+    if job.target != Target::Wait {
+        ensure!(
+            Path::new("/usr/bin/timeout").is_file(),
+            "system timeout required"
+        );
+    }
+    match job.target {
+        Target::Wait => (),
+        Target::Hermes => hermes::validate(home, job)?,
+        Target::Codex => {
+            let _ = codex_path(home)?;
+            let c = sources::read_db(&home.join(".codex/state_5.sqlite"))?;
+            let active: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND archived=0)",
+                [&job.session],
+                |r| r.get(0),
+            )?;
+            ensure!(active, "unknown or archived Codex thread");
+        }
+        Target::Agy => {
+            ensure!(
+                home.join(".local/bin/agy").is_file()
+                    && home
+                        .join(".gemini/antigravity-cli/conversations")
+                        .join(format!("{}.db", job.session))
+                        .is_file(),
+                "local Antigravity CLI conversation required"
+            );
+        }
+    }
+    Ok(())
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    State(Phase),
+    Rearm,
+    Finish,
+}
+pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
+    validate(home, job)?;
+    match job.target {
+        Target::Codex => return Ok(Outcome::State(codex::send(home, job)?)),
+        Target::Hermes => return Ok(Outcome::State(hermes::send(home, job)?)),
+        Target::Wait => bail!("a local wait cannot dispatch"),
+        Target::Agy => (),
+    }
+    let packet = agy::Transfer::create(home, job)?;
+    let mut out = tempfile::tempfile()?;
+    let mut cmd = Command::new("/usr/bin/timeout");
+    cmd.current_dir(&job.cwd)
+        .args(["-k", "10", "900"])
+        .arg(home.join(".local/bin/agy"))
+        .args([
+            "--conversation",
+            &job.session,
+            "--add-dir",
+            packet
+                .path()
+                .to_str()
+                .context("non-UTF8 temporary directory")?,
+            "--print",
+            packet.prompt(job),
+            "--print-timeout",
+            "14m",
+            "--output-format",
+            "json",
+            "--sandbox",
+            "--disable-slash-commands",
+            "--settings",
+            r#"{"useG1Credits":false}"#,
+        ]);
+    if let Some(model) = &job.agy_model {
+        cmd.args(["--model", model]);
+    }
+    let exit = cmd
+        .stdin(Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(Stdio::null())
+        .status()?;
+    if !exit.success() {
+        return Ok(Outcome::State(Phase::Uncertain));
+    }
+    out.rewind()?;
+    let parsed: serde_json::Value = serde_json::from_reader(out.take(8_000_000))?;
+    Ok(packet.verify(job, &parsed))
+}

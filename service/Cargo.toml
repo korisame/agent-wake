@@ -1,0 +1,36 @@
+[package]
+name = "agent-wake"
+version = "1.8.0"
+description = "Event-driven waits and session resumption for local agents on macOS"
+repository = "https://github.com/korisame/agent-wake"
+license-file = "../LICENSE"
+default-run = "agent-wake"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[features]
+# Explicit opt-in for the interactive local Safari integration test only.
+browser-tests = []
+# The opt-in desktop queue test uses an open Mail process as a lifetime guard.
+mail-tests = []
+
+[[bin]]
+name = "agent-wake-mail-reader"
+path = "src/mail_reader.rs"
+
+[dependencies]
+anyhow = "1"
+core-foundation = "0.10.1"
+clap = {version = "4.6", features = ["derive", "env"]}
+libc = "0.2"
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+uuid = {version = "1", features = ["v4"]}
+hex = "0.4"
+
+[profile.release]
+strip = "symbols"

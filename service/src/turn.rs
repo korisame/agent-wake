@@ -1,0 +1,281 @@
+//! Observe an existing session without mutating its settings, transcript or
+//! provider. Completion is a hint to verify the result in that source session.
+//! Unknown records and intermediate tool calls never count as a final answer.
+use crate::{
+    events::Events,
+    journal,
+    sources::{Cursor, read_db},
+    usage,
+};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    Codex,
+    Agy,
+    AgyApp,
+    AgyIde,
+    Claude,
+    Hermes,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, clap::Args)]
+pub struct Turn {
+    #[arg(long, value_enum)]
+    pub harness: Harness,
+    /// Exact existing local conversation ID, never a title or "latest".
+    #[arg(long)]
+    pub from_session: String,
+    /// Only Claude Code needs the exact local <session-id>.jsonl file.
+    #[arg(long)]
+    pub transcript: Option<PathBuf>,
+}
+
+pub fn hermes_id(id: &str) -> Result<()> {
+    ensure!(
+        id.strip_prefix("local-").is_some_and(|s| s.len() == 64
+            && s.bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))),
+        "exact local Hermes session ID required"
+    );
+    Ok(())
+}
+
+impl Turn {
+    pub fn normalize(&mut self) -> Result<()> {
+        self.validate()?;
+        if let Some(path) = &mut self.transcript {
+            ensure!(
+                path.symlink_metadata()?.is_file(),
+                "regular transcript required"
+            );
+            *path = path.canonicalize()?;
+        }
+        Ok(())
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (self.harness == Harness::Claude) == self.transcript.is_some(),
+            "use --transcript only and always for Claude Code"
+        );
+        if self.harness == Harness::Hermes {
+            return hermes_id(&self.from_session);
+        }
+        ensure!(
+            Uuid::parse_str(&self.from_session)?.to_string() == self.from_session,
+            "exact session UUID required"
+        );
+        Ok(())
+    }
+    fn path(&self, home: &Path, cur: &Cursor) -> Result<PathBuf> {
+        self.validate()?;
+        let root = home.canonicalize()?;
+        let path = match self.harness {
+            Harness::Codex => return usage::path(home, &self.from_session, &cur.binding),
+            Harness::Hermes => root.join(".hermes/state.db"),
+            Harness::Claude => {
+                let p = self.transcript.as_ref().context("missing transcript")?;
+                let expected = format!("{}.jsonl", self.from_session);
+                ensure!(
+                    p.starts_with(&root)
+                        && p.parent()
+                            .and_then(Path::parent)
+                            .and_then(Path::file_name)
+                            .is_some_and(|n| n == "projects")
+                        && p.file_name().is_some_and(|s| s == expected.as_str()),
+                    "Claude Code transcript must match its project and session"
+                );
+                p.clone()
+            }
+            harness => {
+                let folder = match harness {
+                    Harness::Agy => "antigravity-cli",
+                    Harness::AgyApp => "antigravity",
+                    Harness::AgyIde => "antigravity-ide",
+                    _ => unreachable!(),
+                };
+                root.join(".gemini")
+                    .join(folder)
+                    .join("brain")
+                    .join(&self.from_session)
+                    .join(".system_generated/logs/transcript.jsonl")
+            }
+        };
+        ensure!(path.canonicalize()? == path, "linked transcript location");
+        Ok(path)
+    }
+    pub fn subscribe(&self, home: &Path, cur: &Cursor, events: &mut Events) -> Result<()> {
+        let path = self.path(home, cur)?;
+        events.optional(&path)?;
+        if self.harness == Harness::Hermes {
+            events.optional(&path.with_file_name("state.db-wal"))?
+        }
+        Ok(())
+    }
+    fn hermes(&self, p: &Path) -> Result<(Connection, String, i64)> {
+        let db = read_db(p)?;
+        db.execute_batch("BEGIN")?;
+        let identity: String = db
+            .query_row(
+                "SELECT source||'/'||CAST(started_at AS TEXT) FROM sessions
+                WHERE id=?1 AND source IN ('cli','oneshot') AND archived=0",
+                [&self.from_session],
+                |r| r.get(0),
+            )
+            .context("missing local Hermes session")?;
+        let last = db.query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0))?;
+        Ok((db, identity, last))
+    }
+    pub fn snapshot(&self, home: &Path) -> Result<Cursor> {
+        self.validate()?;
+        if self.harness == Harness::Codex {
+            return usage::codex_snapshot(home, &self.from_session);
+        }
+        let path = self.path(home, &Cursor::default())?;
+        if self.harness == Harness::Hermes {
+            let (_, binding, position) = self.hermes(&path)?;
+            return Ok(Cursor {
+                position,
+                binding,
+                ..Default::default()
+            });
+        }
+        journal::snapshot(&path, self.from_session.clone())
+    }
+    pub fn check(&self, home: &Path, cur: &mut Cursor) -> Result<bool> {
+        let path = self.path(home, cur)?;
+        if self.harness == Harness::Hermes {
+            let (db, binding, last) = self.hermes(&path)?;
+            ensure!(
+                binding == cur.binding && last >= cur.position,
+                "Hermes session changed or index reset"
+            );
+            if last == cur.position {
+                return Ok(false);
+            }
+            let mut query = db.prepare(
+                "SELECT id,finish_reason FROM messages NOT INDEXED
+                WHERE id>?1 AND session_id=?2 AND active=1 AND role='assistant'
+                AND finish_reason IN ('stop','length','error','cancelled','interrupted')
+                ORDER BY id LIMIT 1",
+            )?;
+            let mut rows = query.query(params![cur.position, self.from_session])?;
+            if let Some(row) = rows.next()? {
+                cur.position = row.get(0)?;
+                cur.ending = Some(match row.get::<_, String>(1)?.as_str() {
+                    "stop" => Ending::Completed,
+                    "error" => Ending::Failed,
+                    _ => Ending::Interrupted,
+                });
+                return Ok(true);
+            }
+            cur.position = last;
+            return Ok(false);
+        }
+        journal::follow(&path, cur, 64 * 1024, |line, c| {
+            let Some((id, ending)) = self.ending(line)? else {
+                return Ok(false);
+            };
+            let hit = c.observe(c.position, vec![(c.position, id)]);
+            if hit {
+                c.matches.clear();
+                c.ending = Some(ending);
+            }
+            Ok(hit)
+        })
+    }
+
+    fn ending(&self, line: journal::Entry<'_>) -> Result<Option<(String, Ending)>> {
+        let Some(item) = line.decode::<Record>()? else {
+            return Ok(None);
+        };
+        let value = match self.harness {
+            Harness::Codex if item.kind == "event_msg" => {
+                let Some(payload) = item.payload else {
+                    return Ok(None);
+                };
+                let ending = match payload.kind.as_str() {
+                    "task_complete" => Ending::Completed,
+                    "turn_aborted" => Ending::Interrupted,
+                    _ => return Ok(None),
+                };
+                payload
+                    .turn_id
+                    .filter(|s| Uuid::parse_str(s).is_ok())
+                    .map(|id| (id, ending))
+            }
+            Harness::Claude if item.kind == "assistant" && item.sidechain == Some(false) => {
+                if item.session_id.as_deref() != Some(&self.from_session) {
+                    bail!("Claude session mismatch")
+                }
+                let Some(msg) = item.message else {
+                    return Ok(None);
+                };
+                if msg.role != "assistant" {
+                    return Ok(None);
+                }
+                let ending = match msg.stop_reason.as_deref() {
+                    Some("end_turn" | "stop_sequence") => Ending::Completed,
+                    Some("max_tokens") => Ending::Interrupted,
+                    Some("refusal") => Ending::Failed,
+                    _ => return Ok(None),
+                };
+                msg.id
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                    .map(|id| (id, ending))
+            }
+            Harness::Agy | Harness::AgyApp | Harness::AgyIde
+                if item.kind == "PLANNER_RESPONSE"
+                    && item.status.as_deref() == Some("DONE")
+                    && item.source.as_deref() == Some("MODEL")
+                    && item.tool_calls.is_none()
+                    && item.content.is_some() =>
+            {
+                item.step_index.map(|n| (n.to_string(), Ending::Completed))
+            }
+            _ => None,
+        };
+        Ok(value)
+    }
+}
+#[derive(Deserialize)]
+struct Record {
+    #[serde(rename = "type")]
+    kind: String,
+    payload: Option<Payload>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    #[serde(rename = "isSidechain")]
+    sidechain: Option<bool>,
+    message: Option<Message>,
+    source: Option<String>,
+    status: Option<String>,
+    step_index: Option<u64>,
+    tool_calls: Option<IgnoredAny>,
+    content: Option<IgnoredAny>,
+}
+#[derive(Deserialize)]
+struct Payload {
+    #[serde(rename = "type")]
+    kind: String,
+    turn_id: Option<String>,
+}
+#[derive(Deserialize)]
+struct Message {
+    role: String,
+    id: Option<String>,
+    stop_reason: Option<String>,
+}

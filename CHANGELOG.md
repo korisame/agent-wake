@@ -1,0 +1,75 @@
+# Change log
+
+## 1.8.0
+
+First standalone public source release. See the [technical disclosure](docs/technical-disclosure.md) for the design, limitations and reproduction steps. Commercial use is allowed under the [Agent Wake License 1.0](LICENSE).
+
+- Compare signing requirements before replacing a Mail Reader and check access after a compatible upgrade. A changed identity needs an explicit `replace-for-consent` and owner verification. Support moving an active watch from an older reader to a Mail-authorized host.
+- Keep known routine events out of normal client turns. Add previewable, watch-specific Mail rules and a generation-checked routine signal. Preserve a bounded technical record and forward unfamiliar messages in mixed batches. Expose older readers that cannot filter.
+- Resume after a manual browser step with `handoff` on macOS. Pin the browser instance, original tab or document, exact return origin and a specific public control. Support a previously disabled button, a known starting origin and an optional waiting landmark.
+- Check the initial state without registration with `handoff-check`. Recheck before direct delivery and before consuming a local result with `await --finish`. Use `handoff-verify` for a fresh read after queueing. Decline to pick a new tab after a crash, sign-out or reboot.
+- Keep the default observer event driven. Limit every handoff to one generation and at most one day. Offer explicit local reconciliation for browsers with incomplete notifications.
+- Add the `handoff` skill route for explicit manual returns and opt-in Safari tests with an isolated local Codex conversation. Preserve ordinary authentication flows.
+
+## 1.7.1
+
+- Recognize an explicit wait for another agent to finish a turn and a subagent to finish a run. A reference to an agent alone is insufficient.
+- Cover more English and Italian descriptions of identity checks, replies and CI runs. Keep login prompts, examples, scheduled reports and explicit opt-outs outside the proposed changes.
+- Test the new phrases through planning, application, reapplication and removal in an isolated home directory.
+
+## 1.7.0
+
+- Added an optional local skill plan for Codex, Antigravity, Claude Code and Hermes. Inspect a table or the exact Markdown before selecting any edits.
+- Added eight kinds of event guidance, including case decisions, message replies, long-running jobs and file delivery. The plan distinguishes user-authored instructions, shared aliases, protected files and weaker suggestions.
+- Added scoped application, verification and removal. A changed block prevents a batch write. The editor checks file identity, preserves unrelated edits and attempts rollback on failure. Single-skill installation remains available.
+- Added disposable installation tests for four clients and a simulated Mail review with immediate, unrelated and delayed notifications. The notification prompts an independent check of the actual decision.
+
+## 1.6.0
+
+- Stop one watch with a generation check and an explicit `stopped` or `absent` receipt. Keep the existing `finish` and `cancel` commands.
+- Set `--stop-after 1` for a single event or bound a Beeper or Mail counter to N distinct messages. Discard excess references from a burst. After the last delivery even an accidental rearm cannot start another listener.
+- Wait for a stable download with an optional trusted SHA-256 digest. The dedicated reader checks the file identity during the read and ignores mismatches until the file changes.
+- Let a single local consumer use `await --finish` to close a matched generation. Keep failed or interrupted outcomes available for review. Ordinary waits and MCP remain read-only.
+- Use the standard launchd process class for user-requested work. Exercise a closed download across file replacement and a real disposable service restart.
+
+## 1.5.1
+
+- Preserve the next Codex event when a handler rearms before its own turn ends. A new local observer waits for the previous Agent Wake client to exit before opening the same thread. Separate sessions can progress independently.
+- Recheck the watch and deadline after waiting. Keep the existing skill-only queue for a thread owned by the desktop app. Never retry a submission automatically after an uncertain result.
+- Add a regression test with the real Codex CLI and a loopback model. It holds the first turn open, rearms and emits the second generation, then checks the exact two tool results and completion.
+
+## 1.5.0
+
+- Wait for a reply on any of several channels, or for all required results, with `await-set` and `mcp-set`. One call observes 2 to 64 existing local watch generations. Named sources remain private.
+- Report all ready slots in argument order, with independent typed outcomes. Report a blocked member even if another member matched. Timeouts and disconnected clients leave all watches intact.
+- Generate configurations for the four supported MCP clients. Keep the existing single-watch response format and storage layout.
+- Add a [local demo](docs/recipes.md#wait-for-several-events), an at-capacity test and concurrent checks for stale, removed and rearmed members in both MCP handshakes.
+- Check the exact file list, executable bits and Git object hashes in a local source release. Generate a separate CycloneDX dependency inventory without build paths or author details.
+- Exercise real queue activation and recovery on macOS with an opt-in temporary launchd job. The test leaves the installed listener in place.
+
+## 1.4.0
+
+- Wait for a stable download, a process instance exiting, a producer-reported outcome, an agent's final turn or a Codex usage threshold.
+- Use one generation per distinct message with `--per-message`. A saved burst can be drained without discarding the watch ID or rewinding the source cursor.
+- Expose one read-only `wait_for_event` tool over stdio. Generate temporary configurations for Codex, Claude Code, Antigravity and Hermes. Cancellation and client timeouts leave local state available.
+- Resume a dedicated Hermes text session. Deliver Antigravity CLI events with a short visible trigger and a private receipt file. Reject incomplete or denied deliveries.
+- Track late Gmail labels, preserve unresolved row references and support existing Mail Readers for physical folders. Check the optional helper's label support after upgrading.
+- Replace incidental client script discovery with explicit private pins. Install or check one skill copy at a time. Review existing local integrations before updating.
+- Observe each watch's own state changes, group durable result commits and wake on delivery completion. A busy session can retain its matched event until a slot opens. Add bounded burst and restart checks.
+- Bundle SQLite through the locked Rust dependencies. See [operations](docs/operations.md) for upgrade and recovery instructions.
+
+## 1.3.0
+
+Codex delivery can use a tool result or a skill-only desktop queue entry. The current-turn check ties the queued entry to the expected watch and generation. See [Codex delivery](docs/clients.md#codex-desktop-and-cli) for version-sensitive behavior.
+
+## 1.2.0
+
+Added login recovery, process identity checks, live upgrades, a separately permissioned Mail Reader and a manual reboot test. Interrupted client deliveries require reconciliation.
+
+## 1.1.0
+
+Improved local wake latency and added release verification for installation and recovery.
+
+## 1.0.0
+
+Initial macOS listener and CLI for one-shot local waits.

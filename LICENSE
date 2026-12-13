@@ -1,0 +1,58 @@
+Agent Wake License 1.0
+
+Copyright 2026 the author of Agent Wake
+Original project: https://github.com/korisame/agent-wake
+
+1. Permission
+
+The copyright holders grant you a worldwide, non-exclusive, royalty-free
+license to use, run, copy, modify, distribute and sell this software and its
+documentation (the Work), in source or compiled form, including in commercial
+products and services, subject to the conditions below. No payment, donation
+or public display of a badge is required.
+
+2. Attribution
+
+Keep this license, the original project reference and all copyright notices
+with copies or substantial portions of the Work that you distribute. You may
+include them in accompanying documentation for binary distributions. Identify
+your modifications and do not claim authorship of the original Work.
+
+3. Patent protection for the published work
+
+As a condition of these permissions, you agree not to file, pursue, direct
+or knowingly assist a patent or utility model application containing a claim
+that would cover an implementation or method already disclosed in the Work
+as published by the original project. This includes a claim drafted more
+broadly if practicing the published implementation or method alone would
+satisfy every limitation of that claim.
+
+If you acquire or control such an application based on the Work, you agree
+to withdraw the covered claim or narrow it to exclude the published Work.
+You agree not to assert, or knowingly assist anyone in asserting, a patent
+or utility model claim derived from the Work against anyone for practicing
+the published implementation or method.
+
+You may cite the Work as prior art. You may seek protection for a genuinely
+new improvement if the claim requires that improvement and does not cover
+the published implementation or method on its own. These conditions do not
+restrict rights independently obtained without use of the Work. No ownership
+of any patent or right to claim inventorship is transferred by this license.
+
+4. Scope and termination
+
+These permissions apply to rights held by the copyright holders in the
+Work. Third-party components retain their own terms. No trademark rights
+are granted. Rights that the law grants independently of this license are
+unaffected. If you breach a condition, your permissions under this license
+terminate. The commitments in section 3 for the Work you received survive
+termination to the extent permitted by law. Compliant recipients retain
+their own permissions.
+
+5. Warranty and liability
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NON-INFRINGEMENT. TO THE EXTENT PERMITTED BY LAW, THE AUTHORS
+AND COPYRIGHT HOLDERS ARE NOT LIABLE FOR ANY CLAIM, LOSS OR DAMAGE ARISING
+FROM THE WORK OR ITS USE, WHETHER IN CONTRACT, TORT OR OTHERWISE.

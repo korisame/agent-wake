@@ -1,0 +1,94 @@
+#!/bin/sh
+# Use a clean package and a temporary HOME. No external CLI is executed.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+project=$PWD
+target=${CARGO_TARGET_DIR:-target}
+case "$target" in /*) ;; *) target="$project/$target";; esac
+export CARGO_TARGET_DIR="$target"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export HOME="$scratch/test user"
+package="$scratch/source bundle"
+bin="$package/service/packaging/skill.sh"
+mkdir -p "$HOME" "$package/service/packaging"
+cp "$project/packaging/skill.sh" "$bin"
+if [ -f "$project/../SKILL.md" ] && grep -Fxq 'name: agent-wake' "$project/../SKILL.md";then
+  cp "$project/../SKILL.md" "$package/SKILL.md"
+else
+  printf '%s\n' '---' 'name: agent-wake' 'description: Local test' '---' '<!-- agent-wake:skill-event-v1 -->' > "$package/SKILL.md"
+fi
+fail() {
+  if sh "$bin" "$@" >/dev/null 2>&1;then echo 'Unsafe skill change accepted' >&2;exit 1;fi
+}
+fail unknown
+fail codex install extra
+fail codex check
+for client in codex agy hermes claude;do
+  case "$client" in
+    codex) base=.agents ;;
+    agy) base=.gemini/config ;;
+    *) base=".$client" ;;
+  esac
+  dir="$HOME/$base/skills/agent-wake"
+  skill="$dir/SKILL.md"
+  sh "$bin" "$client" uninstall >/dev/null
+  test ! -e "$dir"
+  sh "$bin" "$client" install >/dev/null
+  sh "$bin" "$client" check
+  sh "$bin" "$client" install |grep -q 'Already installed'
+  test -f "$skill" && test ! -L "$skill" && test ! -L "$dir"
+  test "$(stat -f '%Lp:%l' "$skill")" = '600:1'
+  cmp "$package/SKILL.md" "$skill"
+  if [ "$client" = codex ];then
+    # This disposable account is deliberately not registered with launchd.
+    "$target/release/agent-wake" doctor >"$scratch/state" 2>/dev/null || :
+    test "$(plutil -extract codex_skill raw "$scratch/state")" = true
+  fi
+  ln "$skill" "$scratch/other"
+  fail "$client" uninstall
+  rm "$scratch/other"
+  echo 'owner edits' >>"$skill"
+  fail "$client" install
+  fail "$client" check
+  fail "$client" uninstall
+  grep -Fxq 'owner edits' "$skill"
+  cp "$package/SKILL.md" "$skill"
+  touch "$dir/local-file"
+  sh "$bin" "$client" uninstall >/dev/null
+  test -f "$dir/local-file"
+  fail "$client" install
+  rm "$dir/local-file"
+  rmdir "$dir"
+  ln -s "$scratch" "$dir"
+  fail "$client" install
+  fail "$client" uninstall
+  test ! -e "$scratch/SKILL.md"
+  rm "$dir"
+  # Optional integration must work from an unpacked copy with a new home.
+  other="$HOME/$base/skills/tasks"
+  mkdir "$other"
+  printf '%s\n' '---' 'name: tasks' 'description: Run background jobs' '---' '# Build' >"$other/SKILL.md"
+  cp "$other/SKILL.md" "$scratch/unlinked"
+  sh "$bin" "$client" plan >"$scratch/plan"
+  test ! -e "$dir"
+  test "$(plutil -extract summary.ready raw "$scratch/plan")" = 1
+  fail "$client" install-linked --only missing
+  fail "$client" install-linked --help
+  fail "$client" install-linked --table
+  sh "$bin" "$client" plan --table |grep "1 ready" >/dev/null
+  test ! -e "$dir"
+  sh "$bin" "$client" install-linked >"$scratch/result"
+  test "$(plutil -extract modified raw "$scratch/result")" = 1
+  sh "$bin" "$client" check-links >"$scratch/result"
+  test "$(plutil -extract summary.linked raw "$scratch/result")" = 1
+  sh "$bin" "$client" install-linked >"$scratch/result"
+  test "$(plutil -extract modified raw "$scratch/result")" = 0
+  sh "$bin" "$client" unlink >"$scratch/result"
+  cmp "$scratch/unlinked" "$other/SKILL.md"
+  sh "$bin" "$client" uninstall >/dev/null
+  rm "$other/SKILL.md"
+  rmdir "$other"
+done
+printf 'Skill installation, customization and removal checks passed\n'

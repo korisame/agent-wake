@@ -1,0 +1,88 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: service
+    shell: bash
+
+jobs:
+  mac:
+    name: ${{ matrix.runner }} / Rust ${{ matrix.rust }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            rust: '1.98.0'
+            full: true
+          - runner: macos-26-intel
+            rust: '1.98.0'
+            full: true
+          - runner: macos-26
+            rust: '1.90.0'
+            full: false
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        env:
+          RUST_VERSION: ${{ matrix.rust }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Verify the full local lifecycle
+        if: matrix.full
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+        run: |
+          sh verify.sh
+          cargo build --release --locked --example burst
+          /usr/bin/timeout 120 target/release/examples/burst target/release/agent-wake 2
+      - name: Verify the committed source archive
+        if: matrix.full
+        run: sh packaging/source.sh
+      - name: Test the minimum supported Rust version
+        if: ${{ !matrix.full }}
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+        run: cargo test --locked --release
+
+  checks:
+    name: Shell and dependency checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check shell scripts
+        run: shellcheck install.sh verify.sh packaging/*.sh tests/*.sh
+      - name: Check the lockfile against current advisories
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal --no-self-update
+          cargo +1.98.0 install cargo-audit --locked --version '=0.23.0'
+          cargo +1.98.0 audit --deny warnings
+      - name: Verify the dependency inventory
+        env:
+          RUSTUP_TOOLCHAIN: '1.98.0'
+        run: |
+          cargo fetch --locked
+          cargo install cargo-cyclonedx --locked --version '=0.5.10'
+          sh packaging/sbom.sh > "$RUNNER_TEMP/agent-wake.cdx.json"

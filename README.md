@@ -1,0 +1,141 @@
+# Agent Wake
+
+**Let your agent wait. Resume the same task when the event arrives.**
+
+Your agent needs you to sign in. You do it in the original tab. When the expected button appears, the agent can pick up the task without another message from you. The same tool can wait for a reply, a verified download, a finished build or another agent's last turn.
+
+Agent Wake is a Rust CLI for macOS. A per-user LaunchAgent listens for local events. A match can unblock a waiting command, return through MCP or resume a supported session. Ordinary listening needs no model calls, inbound network port or hosted service.
+
+**macOS** · **Rust 1.90+** · [Source releases](https://github.com/korisame/agent-wake/releases) · [Commercial use and patent terms](#license) · [Support the author on Ko-fi](https://ko-fi.com/shaungori)
+
+[Quick start](#quick-start) · [Link your skills](docs/skill-links.md) · [Wait for several events](docs/recipes.md#wait-for-several-events) · [Examples](docs/recipes.md) · [Clients and MCP](docs/clients.md) · [Recovery](docs/operations.md) · [Security](SECURITY.md) · [Guida in italiano](service/README.md)
+
+## Quick start
+
+Use a regular macOS login with Xcode Command Line Tools, `/usr/bin/timeout` and Rust 1.90 or later with rustfmt and Clippy. The first build fetches the locked crates. SQLite is bundled. No agent, mailbox or messaging account is needed for the demo.
+
+Clone the repository or open the extracted source archive. Skip these two lines if you already have the source.
+
+```sh
+git clone https://github.com/korisame/agent-wake.git
+cd agent-wake
+```
+
+Review the installer before running it. The verification step tests a disposable installation. The install step adds a per-user listener and CLI. Mail and browser permissions are optional and separate.
+
+```sh
+cd service
+sh verify.sh
+sh install.sh
+export PATH="$HOME/.local/bin:$PATH"
+agent-wake doctor --wait 30
+```
+
+Run this one-shot exercise in the same shell. The producer and consumer can be separate processes. The producer can even finish before the consumer starts.
+
+```sh
+(
+  set -eu
+  name="demo-$(uuidgen)"
+  deadline=$(($(date +%s) + 120))
+  arm=$(agent-wake watch --target wait --until "$deadline" signal "$name")
+  id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
+  gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
+  agent-wake emit "$id" --generation "$gen" --ending completed
+  agent-wake await "$id" --generation "$gen" --timeout 10
+  agent-wake finish "$id" --generation "$gen"
+)
+```
+
+Look for `"state":"matched"`, `"ending":"completed"` and a final `removed` line. By default `await` leaves the result available for inspection. The caller decides when to close or rearm the watch.
+
+## Pick an event
+
+| What you need | Source | Useful behavior |
+| --- | --- | --- |
+| A build, export or background task ends | `signal` | Record a typed outcome after saving the real result. |
+| A final path appears or changes | `file`, `artifact` | Detect replacement or wait for a stable, non-empty file with optional size and SHA-256 checks. |
+| An already running program exits | `process` | Bind to a process instance, including its start time. |
+| A person replies | `beeper` | Filter by account, room and optional sender. Supports networks synced by Beeper Desktop. |
+| Someone completes a manual step | [`handoff`](docs/handoff.md) | Observe a new public control in the original browser tab. Leave login, CAPTCHA and email confirmation to the person. |
+| An email arrives | `mail`, `mail-set` | Bind one account and handle physical folders and late Gmail labels. |
+| A local agent finishes its turn | `turn` | Observe a final record from a supported client without storing its reply text. |
+| A Codex usage window reaches a threshold | `codex-usage` | Observe new usage samples in one thread. The adapter has no redemption action. |
+
+Choose `--per-message` for a separate generation per distinct message. The default groups a burst. Use `--until` to set a hard deadline in Unix seconds. A timeout on `await` or MCP leaves the watch intact.
+
+## Let someone sign in and continue
+
+When a task needs a human, ask once. A person signs in, completes a challenge or verifies their address. When a known button, link or heading appears in the original tab, the waiting session can resume without a “done” message. The agent checks the account and the task before continuing.
+
+This optional source uses macOS Accessibility. It needs an identifiable browser tab, an exact origin and a reliable public return control. Its default lifetime is 30 minutes. Read the [manual return guide](docs/handoff.md) for the preflight, client limits, local fallback and a reproducible Safari test.
+
+## Stop when the job is done
+
+Every watch listens once per generation. A saved result is available for review without keeping the source open.
+
+- For a **download**, use `--stop-after 1 artifact "$path" --sha256 "$digest"` with a trusted digest. A stable but incorrect copy will not trigger delivery.
+- For a **counter**, set `--stop-after 10` before `beeper`, `mail` or `mail-set`. Handle one distinct message per generation. A rearm after the tenth delivery closes the watch.
+- To **stop manually**, run `agent-wake stop "$id" --generation "$gen"`. A stale command cannot close a newer generation. Repeating a successful stop reports `absent`.
+- For **one local consumer**, add `--finish` to `await "$id" --generation "$gen"` when the event itself completes the job. Keep the default read-only behavior for shared results.
+
+For a reply that needs judgment, check the source and use `finish` as soon as the goal is satisfied. [Examples and safeguards](docs/recipes.md#stopping-at-the-goal).
+
+## Wait for the first reply or every result
+
+When a contact might reply by email or chat, register both sources with `--target wait`. One `await-set --mode any` call reports which slots are ready. When an export and an independent check must both finish, use `--mode all`. A blocked source is reported explicitly. The same selection works through [one read-only MCP call](docs/clients.md#one-tool-for-several-generations).
+
+The [two-event demo](docs/recipes.md#wait-for-several-events) runs locally and leaves no project files. Each member keeps its own cursor. You decide when to close or rearm it.
+
+## Keep routine events out of the conversation
+
+For a recurring Mail watch, [review a sender and subject once](docs/quiet.md). When the same routine receipt arrives again, Agent Wake records the decision and continues listening without opening a client turn. Mixed batches keep their useful messages. A trusted local producer can also mark a routine signal. Unfamiliar mail still reaches the handler.
+
+## Pick a destination
+
+| Client | Wait in the current turn | Resume a specific session |
+| --- | --- | --- |
+| Codex | CLI or scoped MCP | `--target codex` uses a tool result or a queued skill selection |
+| Antigravity CLI | CLI or scoped MCP | `--target agy` uses a two-word trigger and a private receipt file |
+| Hermes | CLI or scoped MCP | `--target hermes` uses a dedicated local text session on the included ChatGPT plan |
+| Claude Code | CLI or scoped MCP | Use an active caller. Direct background dispatch is unavailable |
+| Shell, service or another MCP client | `--target wait` with `await` or `mcp` | A caller can retrieve a durable result after reconnecting |
+
+For an agent, review [the skill](SKILL.md) and run `sh packaging/skill.sh codex install` from `service/`. Substitute `agy`, `claude` or `hermes` as appropriate. For an already running turn, [generate a client-specific MCP configuration](docs/clients.md#one-tool-for-one-generation). No default client or account is changed.
+
+## Teach existing skills when to wait
+
+After `sh verify.sh`, preview your personal skill folders locally. A release engineer can wait for a build, a support agent can pick up a reply, and a case worker can recheck an identity review after a trusted notification.
+
+```sh
+sh packaging/skill.sh codex plan --table
+sh packaging/skill.sh codex plan
+# After review, install the core and link just the ready recommendations.
+sh packaging/skill.sh codex install-linked
+sh packaging/skill.sh codex check-links
+```
+
+The table explains each decision. The JSON plan includes the proposed text. [Select exact skills, change a route or remove the links](docs/skill-links.md). Existing guidance is preserved. No watcher is created during installation. Use the original `install` action for the core skill alone.
+
+## What survives a restart
+
+A saved cursor lets the listener catch up when the user logs in and a source synchronizes. FileVault requires an unlock. A persistent signal can survive the listener being down. A file that appears and disappears offline can be missed. If a client was already receiving a turn when it failed, the service preserves an uncertain outcome for review. Review the original source before taking any action.
+
+The service stores filters, local identifiers and cursors under `~/Library/Application Support/Agent Wake`. Agent clients can retain transcripts and process information remotely. Never commit runtime state, generated MCP settings, client logs or private notes.
+
+## Verify or remove
+
+- [Compatibility and live checks](docs/clients.md) distinguish real sessions from parser tests. Adapters using private local indexes can change with client updates.
+- [Operations](docs/operations.md) covers upgrades, health, optional Mail access, recovery, removal and stress tests.
+- [Change log](CHANGELOG.md) covers recent versions. [Contributing](CONTRIBUTING.md) explains local checks and [how to build a source archive and dependency inventory](CONTRIBUTING.md#source-release).
+- Run `sh install.sh uninstall` from `service/` with no pending work. Private data is retained. The skill and optional Mail Reader have their own removal commands.
+
+## License
+
+The [Agent Wake License 1.0](LICENSE) is a custom source-available license. You can use Agent Wake at work, modify it and distribute commercial products. Preserve the license and credit, and identify your changes. The license prohibits seeking patents or utility models covering the published implementation or its methods. It permits claims limited to genuinely new improvements as described in section 3.
+
+The [technical disclosure](docs/technical-disclosure.md) documents the design and links to the implementation and reproducible tests. Third-party dependencies and agent clients retain their own terms.
+
+## Support
+
+If Agent Wake saved you a few trips back to a chat, you can [buy the author a coffee on Ko-fi](https://ko-fi.com/shaungori). Donations are optional, including for commercial users.

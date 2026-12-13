@@ -1,0 +1,227 @@
+//! Only a process already authorized for the chosen resource can observe it.
+use super::*;
+pub(super) fn host_events(store: Store, id: String) -> Result<()> {
+    let pid = std::process::id();
+    let mut candidates = artifact::Candidates::default();
+    let mut lease = None;
+    let mut bridge: Option<bridge::Peer> = None;
+    // Keep progress over frequent usage samples in memory. Persist on a match
+    // or after 4 MiB. Restarting replays the gap from the last durable offset.
+    let mut progress: Option<(u32, Cursor)> = None;
+    let mut settle = false;
+    let mut pinned: Option<return_ui::Reader> = None;
+    loop {
+        let mut ev = Events::new()?;
+        let mut j = match store.observed(&id, &mut ev) {
+            Ok(job) => job,
+            Err(_)
+                if !store.path(&id, true).try_exists()?
+                    && !store.path(&id, false).try_exists()? =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if j.reader != Some(pid)
+            || j.runtime.boot != recovery::boot()?
+            || j.runtime.birth != Some(recovery::birth(pid)?)
+            || j.phase == Phase::NeedsHost
+        {
+            return Ok(());
+        }
+        if j.phase == Phase::Dispatching {
+            deliver(&store, j)?;
+            continue;
+        }
+        if !j.phase.active() && j.stop_after == Some(j.generation) {
+            return Ok(());
+        }
+        let before = j.clone();
+        candidates.begin(std::slice::from_ref(&j));
+        let time = now();
+        let until = j.until.unwrap_or(time + 86400 * 30);
+        if time >= until {
+            return Ok(());
+        }
+        // A resumed CLI can ask the original authorized reader to continue.
+        // While the event is being evaluated, watch only the control files.
+        if j.emitted
+            && j.target != Target::Wait
+            && matches!(
+                j.phase,
+                Phase::Starting | Phase::Armed | Phase::Queued | Phase::Resumed
+            )
+        {
+            let remaining = until.min(j.changed + 900) - time;
+            if remaining <= 0 {
+                if matches!(j.phase, Phase::Queued | Phase::Resumed) {
+                    notify_issue();
+                }
+                return Ok(());
+            }
+            ev.wait(Duration::from_secs(remaining as u64))?;
+            continue;
+        }
+        if j.emitted || !j.phase.active() {
+            return Ok(());
+        }
+        if j.retry > time {
+            ev.wait(Duration::from_secs((j.retry.min(until) - time) as u64))?;
+            continue;
+        }
+
+        let mut delay = until - time;
+        if let Source::MailSet(filter) = &j.source
+            && let Some(n) = filter.reconcile_seconds
+        {
+            delay = delay.min(i64::from(n));
+        }
+        let observed = (|| -> Result<bool> {
+            if let Source::Handoff(rule) = &j.source {
+                let reader = match &mut pinned {
+                    Some(live) => live,
+                    None => pinned.insert(return_ui::Reader::start(
+                        rule,
+                        &j.cursor,
+                        Duration::from_secs(delay as u64),
+                    )?),
+                };
+                return reader.check(rule, &j.cursor, &ev);
+            }
+            if let Some(app) = j.source.app() {
+                if lease.is_none() {
+                    lease = Some(app.acquire(&store.home)?);
+                }
+                if let Err(e) = ev.process(lease.as_ref().context("missing client")?.pid) {
+                    // Once the owner exits, don't reopen an app the user closed.
+                    j.fault = Some("client closed".into());
+                    return Err(e);
+                }
+                if app == App::Mail
+                    && (bridge.is_some()
+                        || File::open(app.db(&store.home))
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+                {
+                    if bridge.is_none() {
+                        bridge = Some(bridge::Peer::start(&store.home, Some(&j.id))?);
+                    }
+                    j.runtime.bridge = true;
+                    let reader = bridge.as_mut().context("missing bridge")?;
+                    j.runtime.unfiltered =
+                        !reader.quiet && j.cursor.quiet.as_ref().is_some_and(|v| v.count() > 0);
+                    return reader.observe(&ev, &mut j.cursor);
+                }
+                j.runtime.unfiltered = false;
+            }
+            j.source.subscribe(&store.home, &j.cursor, &mut ev)?;
+            if matches!(j.source, Source::CodexUsage { .. } | Source::Turn(_)) {
+                let mut next = progress
+                    .take()
+                    .filter(|(generation, _)| *generation == j.generation)
+                    .map_or_else(|| j.cursor.clone(), |(_, c)| c);
+                let hit = j.source.check(&store.home, &mut next, j.since, false)?;
+                if hit || next.position.saturating_sub(j.cursor.position) >= 4 * 1024 * 1024 {
+                    j.cursor = next;
+                } else {
+                    progress = Some((j.generation, next));
+                }
+                return Ok(hit);
+            }
+            candidates.check(&store, &mut j)
+        })()
+        .and_then(|hit| {
+            j.advance_quiet(&before.cursor)?;
+            if hit && j.delivery.is_some() {
+                j.split_batch()?;
+            }
+            Ok(hit)
+        });
+        match observed {
+            Ok(hit) => {
+                j.phase = Phase::Armed;
+                j.emitted = hit;
+                j.attempts = 0;
+                j.runtime.failures = 0;
+                j.retry = 0;
+                j.fault = None;
+            }
+            Err(_) if j.needs_original_page() => {
+                j.phase = if until <= now() {
+                    Phase::Expired
+                } else {
+                    Phase::Failed
+                };
+                j.reader = None;
+                j.runtime.birth = None;
+                j.fault = Some("handoff view unavailable, verify before a fresh watch".into());
+            }
+            Err(e) => {
+                j.cursor = before.cursor.clone();
+                j.generation = before.generation;
+                bridge = None;
+                j.runtime.bridge = false;
+                j.runtime.unfiltered = false;
+                let closed = j.fault.as_deref() == Some("client closed");
+                let denial = e.to_string() == "Mail Reader lacks permission";
+                let legacy = e.to_string() == "Mail Reader lacks label support";
+                if let Some(&backoff) = [2, 10, 60, 300, 900].get(j.attempts)
+                    && !closed
+                    && !denial
+                    && !legacy
+                {
+                    j.phase = Phase::Retrying;
+                    j.fault = Some("host source".into());
+                    j.attempts += 1;
+                    j.retry = time + backoff;
+                    delay = delay.min(backoff);
+                } else {
+                    j.phase = Phase::NeedsHost;
+                    j.reader = None;
+                    j.runtime.birth = None;
+                    j.fault = Some(
+                        if closed {
+                            "client closed"
+                        } else if legacy {
+                            "Mail Reader needs label support or authorized host"
+                        } else if denial {
+                            "Mail Reader authorization needed"
+                        } else {
+                            "recover from authorized host"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        if before != j {
+            let _guard = store.lock("state.lock")?;
+            if store.get(&id).ok().as_ref() != Some(&before) {
+                bridge = None;
+                continue;
+            }
+            j.changed = now();
+            store.save(&j)?;
+        }
+        if matches!(j.phase, Phase::NeedsHost | Phase::Failed | Phase::Expired) {
+            if j.phase == Phase::NeedsHost || (j.phase == Phase::Failed && j.target != Target::Wait)
+            {
+                notify_issue();
+            }
+            return Ok(());
+        }
+        if j.emitted || before.generation != j.generation {
+            continue;
+        }
+        let mut duration = Duration::from_secs(delay as u64);
+        // WAL writes can wake kqueue before the commit becomes visible.
+        let sqlite = j.source.app().is_some()
+            || matches!(&j.source,Source::Turn(t) if t.harness==agent_wake::turn::Harness::Hermes);
+        if settle && sqlite {
+            duration = duration.min(Duration::from_millis(100));
+        }
+        settle = ev.wait(candidates.timeout(duration))?;
+        if settle && sqlite {
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    }
+}

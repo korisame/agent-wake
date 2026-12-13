@@ -1,0 +1,398 @@
+//! Optional Codex contract test. Real CLI, isolated home, loopback-only model.
+//! Run with: /usr/bin/timeout 90 cargo test --release --locked --test codex -- --ignored
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const AW: &str = env!("CARGO_BIN_EXE_agent-wake");
+#[cfg(feature = "browser-tests")]
+#[path = "support/browser.rs"]
+mod browser;
+#[cfg(feature = "mail-tests")]
+#[path = "support/quiet.rs"]
+mod quiet;
+#[cfg(any(feature = "browser-tests", feature = "mail-tests"))]
+mod support;
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn command(home: &Path, program: &Path) -> Command {
+    let mut c = Command::new(program);
+    c.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("CODEX_HOME", home.join(".codex"))
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    c
+}
+fn checked(cmd: &mut Command) -> Result<Vec<u8>> {
+    let out = cmd.output()?;
+    ensure!(
+        out.status.success(),
+        "failed command in isolated profile: {cmd:?}"
+    );
+    Ok(out.stdout)
+}
+fn request(stream: &TcpStream) -> Result<String> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream.take(4 * 1024 * 1024));
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    ensure!(
+        line.starts_with("POST /v1/responses "),
+        "unexpected model endpoint"
+    );
+    let mut len = None;
+    loop {
+        line.clear();
+        ensure!(reader.read_line(&mut line)? > 0, "incomplete headers");
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            len = Some(size.trim().parse::<usize>()?);
+        }
+    }
+    let size = len.context("missing response request length")?;
+    ensure!(size <= 4 * 1024 * 1024, "oversized request");
+    let mut payload = vec![0; size];
+    reader.read_exact(&mut payload)?;
+    Ok(String::from_utf8(payload)?)
+}
+
+fn reply(mut stream: TcpStream) -> Result<()> {
+    let s = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_local\"}}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_local\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ACK\"}]}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_local\",\"status\":\"completed\",\"output\":[]}}\n\n"
+    );
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{s}",
+        s.len()
+    )?;
+    Ok(())
+}
+
+fn wait_until(mut ok: impl FnMut() -> bool) -> Result<()> {
+    let end = Instant::now() + Duration::from_secs(8);
+    while !ok() {
+        ensure!(Instant::now() < end, "fixture setup timed out");
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn arm(h: &Path, thread: &str, state: &str) -> Result<(String, Running)> {
+    let until = (std::time::UNIX_EPOCH.elapsed()?.as_secs() + 65).to_string();
+    let child = command(h, Path::new(AW))
+        .current_dir(h.join("Documents"))
+        .args([
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            thread,
+            "--until",
+            &until,
+            "signal",
+            state,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    wait_until(|| {
+        fs::read_dir(h.join("Library/Application Support/Agent Wake/pending"))
+            .is_ok_and(|d| d.count() == 1)
+    })?;
+    let service = Running(command(h, Path::new(AW)).arg("serve").spawn()?);
+    let watch = child.wait_with_output()?;
+    ensure!(watch.status.success(), "could not register signal");
+    let info: Value = serde_json::from_slice(&watch.stdout)?;
+    let id = info["id"].as_str().context("missing watch id")?;
+    Ok((id.into(), service))
+}
+fn trigger(h: &Path, thread: &str, state: &str) -> Result<String> {
+    let (id, mut service) = arm(h, thread, state)?;
+    let id = id.as_str();
+    checked(command(h, Path::new(AW)).args(["emit", id, "--generation", "1"]))?;
+    let msg: Value = serde_json::from_slice(&checked(command(h, Path::new(AW)).args([
+        "await",
+        id,
+        "--timeout",
+        "15",
+    ]))?)?;
+    assert_eq!(msg["session"], thread);
+    assert_eq!(msg["state"], state);
+    ensure!(service.0.wait()?.success(), "listener failed");
+    Ok(id.into())
+}
+
+fn cli(h: &Path) -> Result<PathBuf> {
+    let real = std::env::home_dir().context("home")?;
+    for p in [
+        PathBuf::from(
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        ),
+        PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
+        real.join(".npm-global/bin/codex"),
+        real.join(".local/bin/codex"),
+        PathBuf::from("/opt/homebrew/bin/codex"),
+        PathBuf::from("/usr/local/bin/codex"),
+    ] {
+        if p.is_file() {
+            fs::create_dir_all(h.join(".local/bin"))?;
+            symlink(&p, h.join(".local/bin/codex"))?;
+            return Ok(p);
+        }
+    }
+    anyhow::bail!("Codex CLI required")
+}
+
+fn fixture() -> Result<(tempfile::TempDir, PathBuf, PathBuf, TcpListener)> {
+    // Short, private canonical directory for the local Unix socket.
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let h = tmp.path().canonicalize()?;
+    let cli = cli(&h)?;
+    let cfg = h.join(".codex");
+    let skill = h.join(".agents/skills/agent-wake");
+    for d in [&cfg, &skill, &h.join("Documents")] {
+        fs::create_dir_all(d)?
+    }
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: agent-wake\ndescription: Isolated test of typed skill invocation\n---\n<!-- agent-wake:skill-event-v1 -->\nFIXTURE_SKILL_ONLY\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    fs::write(
+        cfg.join("config.toml"),
+        format!(
+            r#"
+model="local-probe"
+model_provider="fixture"
+[analytics]
+enabled=false
+[model_providers.fixture]
+name="isolated"
+base_url="http://{}/v1"
+wire_api="responses"
+requires_openai_auth=false
+"#,
+            listener.local_addr()?
+        ),
+    )?;
+    Ok((tmp, h, cli, listener))
+}
+
+fn seed(h: &Path, cli: &Path) -> Result<String> {
+    let out =
+        checked(command(h, cli).args(["exec", "--skip-git-repo-check", "--json", "LOCAL_SEED"]))?;
+    let first: Value =
+        serde_json::from_slice(out.split(|&v| v == b'\n').next().context("missing seed")?)?;
+    Ok(first["thread_id"]
+        .as_str()
+        .context("missing thread")?
+        .to_owned())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn codex_tool_event_and_skill_only_queue() -> Result<()> {
+    let (_tmp, h, cli, listener) = fixture()?;
+    let cfg = h.join(".codex");
+    let (progress, events) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for expected in [
+            "LOCAL_SEED",
+            "Agent Wake |",
+            "LOCAL_OWNER",
+            "FIXTURE_SKILL_ONLY",
+        ] {
+            let (s, _) = listener.accept()?;
+            ensure!(request(&s)?.contains(expected), "missing {expected}");
+            progress.send(expected)?;
+            if expected == "FIXTURE_SKILL_ONLY" {
+                gate.recv_timeout(Duration::from_secs(12))?;
+            }
+            reply(s)?;
+        }
+        Ok(())
+    });
+    let event = |key: &str| -> Result<()> {
+        assert_eq!(events.recv_timeout(Duration::from_secs(24))?, key);
+        Ok(())
+    };
+    let thread_id = seed(&h, &cli)?;
+    event("LOCAL_SEED")?;
+    let tid = thread_id.as_str();
+    let id = trigger(&h, tid, "resumed")?;
+    event("Agent Wake |")?;
+    checked(command(&h, Path::new(AW)).args(["finish", &id, "--generation", "1"]))?;
+
+    let socket = cfg.join("probe.sock");
+    let url = format!("unix://{}", socket.display());
+    let _owner = Running(
+        command(&h, &cli)
+            .args(["app-server", "--listen", &url])
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    wait_until(|| socket.exists())?;
+    checked(command(&h, &cli).args([
+        "queue",
+        "--remote",
+        &url,
+        "--thread",
+        tid,
+        "--message",
+        "LOCAL_OWNER",
+        "--resume",
+    ]))?;
+    event("LOCAL_OWNER")?;
+    let queued = trigger(&h, tid, "queued")?;
+    event("FIXTURE_SKILL_ONLY")?;
+    let mut current = command(&h, Path::new(AW));
+    current.env("CODEX_THREAD_ID", tid).arg("current");
+    let verified: Value = serde_json::from_slice(&checked(&mut current)?)?;
+    assert_eq!(verified["id"], queued);
+    assert_eq!(verified["generation"], 1);
+    checked(command(&h, Path::new(AW)).args(["finish", &queued, "--generation", "1"]))?;
+    assert!(!current.output()?.status.success());
+    resume.send(())?;
+    model.join().expect("local model thread panicked")?;
+
+    let db = rusqlite::Connection::open_with_flags(
+        cfg.join("state_5.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let rollout: String = db.query_row(
+        "SELECT rollout_path FROM threads WHERE id=?1",
+        [tid],
+        |row| row.get(0),
+    )?;
+    let records = || -> Result<Vec<Value>> {
+        let lines = fs::read_to_string(&rollout)?;
+        Ok(lines
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?)
+    };
+    wait_until(|| {
+        records().is_ok_and(|events| {
+            events
+                .iter()
+                .filter(|v| v["payload"]["type"] == "task_complete")
+                .count()
+                == 4
+        })
+    })?;
+    let mut seen = Vec::new();
+    for row in records()? {
+        if row["type"] != "event_msg" || row["payload"]["type"] != "item_completed" {
+            continue;
+        }
+        let item = &row["payload"]["item"];
+        match item["type"].as_str() {
+            Some("UserMessage") => {
+                let [only] = item["content"].as_array().unwrap().as_slice() else {
+                    anyhow::bail!("unexpected user content")
+                };
+                if only["type"] == "skill" {
+                    assert_eq!(only["name"], "agent-wake");
+                    assert!(only.get("text").is_none());
+                    seen.push("skill".to_string());
+                } else {
+                    seen.push(only["text"].as_str().unwrap().to_owned());
+                }
+            }
+            Some("FunctionCallOutput") => {
+                assert_eq!(item["name"], "agent_wake");
+                assert!(item["output"].as_str().unwrap().contains(&id));
+                seen.push("tool".to_string());
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(seen, ["LOCAL_SEED", "tool", "LOCAL_OWNER", "skill"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn codex_same_session_rearm_during_cold_turn() -> Result<()> {
+    let (_tmp, h, cli, listener) = fixture()?;
+    let (requests, model) = mpsc::channel();
+    let worker = thread::spawn(move || -> Result<()> {
+        for _ in 0..3 {
+            let (s, _) = listener.accept()?;
+            let payload = request(&s)?;
+            requests.send((s, payload))?;
+        }
+        Ok(())
+    });
+    let recv = |expected: &str| -> Result<TcpStream> {
+        let (s, body) = model.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "wrong generation or input type");
+        Ok(s)
+    };
+    let child = thread::spawn({
+        let (h, cli) = (h.clone(), cli.clone());
+        move || seed(&h, &cli)
+    });
+    reply(recv("LOCAL_SEED")?)?;
+    let tid = child.join().expect("seed thread panicked")?;
+    let (id, mut service) = arm(&h, &tid, "burst")?;
+    let op = |name: &str, n: &str| {
+        checked(command(&h, Path::new(AW)).args([name, &id, "--generation", n]))
+    };
+    op("emit", "1")?;
+    let first = recv(&format!("Agent Wake | {id} | 1."))?;
+    // The handler rearms before the model returns. A separate observer
+    // receives the next event while the first app server still owns the
+    // thread. It must not enqueue into that server immediately before EOF.
+    op("rearm", "1")?;
+    op("emit", "2")?;
+    let pending = command(&h, Path::new(AW))
+        .args(["await", &id, "--generation", "2", "--timeout", "1"])
+        .output()?;
+    let job: Value =
+        serde_json::from_slice(&checked(command(&h, Path::new(AW)).args(["show", &id]))?)?;
+    reply(first)?;
+    ensure!(
+        !pending.status.success() && job["phase"] == "dispatching",
+        "second event handed to temporary writer: {}",
+        job["phase"]
+    );
+    reply(recv(&format!("Agent Wake | {id} | 2."))?)?;
+    let end: Value = serde_json::from_slice(&checked(command(&h, Path::new(AW)).args([
+        "await",
+        &id,
+        "--generation",
+        "2",
+        "--timeout",
+        "15",
+    ]))?)?;
+    assert_eq!(end["state"], "resumed");
+    assert_eq!(end["session"], tid);
+    op("finish", "2")?;
+    ensure!(service.0.wait()?.success());
+    worker.join().expect("model thread panicked")?;
+    Ok(())
+}

@@ -1,0 +1,37 @@
+name: Unexpected behavior
+description: Report a reproducible problem using disposable data
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security concerns, follow SECURITY.md and report privately.
+        Never include real IDs, subjects, chats, transcripts, account details, paths, screenshots or raw logs.
+  - type: input
+    id: version
+    attributes:
+      label: Agent Wake, macOS and client versions
+      placeholder: 1.8.0, macOS 26, Apple Silicon, local wait
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Prefer a local signal or file in a temporary directory. Replace identifiers with placeholders.
+    validations:
+      required: true
+  - type: textarea
+    id: observation
+    attributes:
+      label: Expected and observed result
+      description: Mention states, generations, client receipt and any restart or cancellation.
+    validations:
+      required: true
+  - type: checkboxes
+    id: review
+    attributes:
+      label: Privacy review
+      options:
+        - label: I used a synthetic example and removed private data.
+          required: true

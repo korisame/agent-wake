@@ -1,0 +1,285 @@
+//! Local launchd event loop. Coordinate readers and dispatch each generation once.
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" fn stop(_: i32) {
+    STOP.store(true, Ordering::Relaxed);
+}
+pub(super) fn serve(store: Store) -> Result<()> {
+    let _owner = store.lock("service.lock")?;
+    // SAFETY: this process starts single-threaded. The handler performs only an atomic store.
+    unsafe {
+        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
+    }
+    let pid = std::process::id();
+    let mut settle = None::<Instant>;
+    let mut candidates = artifact::Candidates::default();
+    let mut leases: HashMap<App, Lease> = HashMap::new();
+    let mut workers: HashMap<(String, u32), worker::Worker> = HashMap::new();
+    {
+        let _guard = store.lock("state.lock")?;
+        store.repair()?;
+        recovery::note_start(&store)?;
+    }
+    while !STOP.load(Ordering::Relaxed) {
+        let mut ev = Events::new()?;
+        ev.watch(&store.folder(true))?;
+        let mut finished = Vec::new();
+        for (key, worker) in &workers {
+            if !worker.running(&ev)? {
+                finished.push(key.clone());
+            }
+        }
+        for key in finished {
+            workers.remove(&key);
+        }
+        let jobs = {
+            let _guard = store.lock("state.lock")?;
+            match store.jobs(true) {
+                Ok(jobs) => jobs,
+                Err(_) => {
+                    store.repair()?;
+                    store.jobs(true)?
+                }
+            }
+        };
+        candidates.begin(&jobs);
+        let required: HashSet<_> = jobs
+            .iter()
+            .filter(|j| {
+                !matches!(j.phase, Phase::Dispatching | Phase::NeedsHost)
+                    && j.reader.is_none()
+                    && j.runtime.boot == recovery::boot().unwrap_or_default()
+            })
+            .filter_map(|j| j.source.app())
+            .collect();
+        leases.retain(|a, _| required.contains(a));
+        if jobs.is_empty() && workers.is_empty() {
+            break;
+        }
+        let has_beeper = required.contains(&App::Beeper);
+        let mut wait = 86400 * 30;
+        let mut down = HashMap::new();
+        let mut busy: HashSet<_> = workers
+            .values()
+            .map(|worker| worker.session.clone())
+            .collect();
+        busy.extend(
+            jobs.iter()
+                .filter(|j| j.reader.is_some() && j.phase == Phase::Dispatching)
+                .map(|j| j.session.clone()),
+        );
+        for a in required {
+            if !leases.contains_key(&a)
+                && jobs
+                    .iter()
+                    .any(|j| j.source.app() == Some(a) && j.retry <= now())
+            {
+                match a.acquire(&store.home) {
+                    Ok(l) => {
+                        leases.insert(a, l);
+                    }
+                    Err(_) => {
+                        down.insert(a, "client session");
+                    }
+                }
+            }
+            if let Some(l) = leases.get(&a)
+                && ev.process(l.pid).is_err()
+            {
+                down.insert(a, "client process");
+            }
+        }
+        let mut matches = Vec::new();
+        for mut j in jobs {
+            let original = j.clone();
+            let mut dispatch = false;
+            let t = now();
+            if j.phase == Phase::Dispatching {
+                if recovery::alive(&j, &ev) && t < j.changed + 950 {
+                    wait = wait.min(j.changed + 950 - t);
+                    continue;
+                }
+                if j.worker == pid && workers.contains_key(&(j.id.clone(), j.generation)) {
+                    continue;
+                }
+                j.phase = Phase::Uncertain;
+            } else if j.until.is_some_and(|x| x <= t) {
+                j.phase = Phase::Expired;
+            } else if j.needs_original_page() && !recovery::alive(&j, &ev) {
+                // Reattaching to the selected tab after a crash or login may
+                // select a different account. Require a fresh explicit pin.
+                j.phase = Phase::Failed;
+                j.reader = None;
+                j.runtime.birth = None;
+                j.fault = Some("original handoff reader lost, check the page".into());
+            } else if j.runtime.boot != recovery::boot()? {
+                let _guard = store.lock("state.lock")?;
+                if store.get(&j.id).ok().as_ref() == Some(&original) {
+                    recovery::replace(&store, &j)?;
+                }
+                continue;
+            } else if j.phase == Phase::NeedsHost {
+                if let Some(x) = j.until {
+                    wait = wait.min(x - t)
+                }
+                continue;
+            } else if j.reader.is_some()
+                && !recovery::alive(&j, &ev)
+                && !(j.target == Target::Wait && j.emitted)
+            {
+                if j.retry > t {
+                    wait = wait.min(j.retry - t);
+                    continue;
+                }
+                if j.runtime.failures < 4 {
+                    let _guard = store.lock("state.lock")?;
+                    if store.get(&j.id).ok().as_ref() == Some(&original) {
+                        let failures = j.runtime.failures;
+                        recovery::reset(&mut j, recovery::boot()?);
+                        j.runtime.failures = failures + 1;
+                        if failures > 0 {
+                            j.retry = t + [0, 2, 10, 60][failures as usize];
+                        }
+                        store.start(&mut j)?;
+                    }
+                    continue;
+                }
+                j.phase = Phase::NeedsHost;
+                j.reader = None;
+                j.runtime.birth = None;
+                j.fault = Some("observer stopped, recover from authorized host".into());
+            } else if j.reader.is_some() && !j.emitted {
+                if let Some(x) = j.until {
+                    wait = wait.min(x - t)
+                }
+                if j.worker == pid {
+                    continue;
+                }
+                j.worker = pid;
+            } else {
+                if let Some(x) = j.until {
+                    wait = wait.min(x - t)
+                }
+                if j.retry > t {
+                    wait = wait.min(j.retry - t);
+                    continue;
+                }
+                let checked = (|| -> Result<bool> {
+                    if j.emitted {
+                        return Ok(true);
+                    }
+                    if let Some(reason) = j.source.app().and_then(|a| down.get(&a)) {
+                        bail!("{reason}")
+                    }
+                    j.source
+                        .subscribe(&store.home, &j.cursor, &mut ev)
+                        .context("index subscription")?;
+                    let hit = candidates
+                        .check(&store, &mut j)
+                        .context("source read or binding")?;
+                    j.advance_quiet(&original.cursor)?;
+                    if hit && j.delivery.is_some() {
+                        j.split_batch()?;
+                    }
+                    Ok(hit)
+                })();
+                j.worker = pid;
+                match checked {
+                    Ok(hit) => {
+                        j.fault = None;
+                        j.attempts = 0;
+                        j.retry = 0;
+                        j.phase = if !hit {
+                            Phase::Armed
+                        } else if j.target == Target::Wait {
+                            Phase::Matched
+                        } else {
+                            dispatch = true;
+                            Phase::Dispatching
+                        };
+                    }
+                    Err(e) => {
+                        j.cursor = original.cursor.clone();
+                        j.generation = original.generation;
+                        let code = e
+                            .downcast_ref::<std::io::Error>()
+                            .and_then(|x| x.raw_os_error());
+                        j.fault = Some(format!("{} {:?}", e, code));
+                        let backoff = [2, 10, 60, 300, 900];
+                        if let Some(delay) = backoff.get(j.attempts) {
+                            j.attempts += 1;
+                            j.retry = t + delay;
+                            wait = wait.min(*delay);
+                            j.phase = Phase::Retrying;
+                        } else {
+                            j.phase = Phase::Failed;
+                        }
+                    }
+                }
+            }
+            if dispatch {
+                if busy.contains(&j.session) || busy.len() >= 4 {
+                    // Retain the hit even if the file disappears or the source
+                    // changes before a slot opens. The delivery descriptor or
+                    // host observer will wake us when the current turn ends.
+                    j.emitted = true;
+                    j.phase = Phase::Armed;
+                    dispatch = false;
+                }
+                if dispatch {
+                    busy.insert(j.session.clone());
+                }
+            }
+            if j == original {
+                continue;
+            }
+            j.changed = now();
+            if j.phase == Phase::Matched {
+                matches.push((original, j));
+                continue;
+            }
+            {
+                let _guard = store.lock("state.lock")?;
+                if store.get(&j.id).ok().as_ref() != Some(&original) {
+                    continue;
+                }
+                store.save(&j)?;
+            }
+            if matches!(j.phase, Phase::Failed | Phase::Uncertain | Phase::NeedsHost) {
+                notify_issue()
+            }
+            if dispatch && j.reader.is_none() {
+                let s = store.clone();
+                let key = (j.id.clone(), j.generation);
+                let session = j.session.clone();
+                let handle = worker::Worker::spawn(session, move || {
+                    if deliver(&s, j).is_err() {
+                        notify_issue();
+                    }
+                })?;
+                // This worker was created after subscriptions were built.
+                // Rebuild now so completion can wake us without a timer.
+                workers.insert(key, handle);
+                wait = 0;
+            }
+        }
+        store.commit_matches(&matches)?;
+        if !STOP.load(Ordering::Relaxed) {
+            let mut duration = Duration::from_secs(wait.max(0) as u64);
+            // WAL writes can wake kqueue before the SQLite writer has committed.
+            // One trailing read per burst closes the usual visibility race.
+            if let Some(deadline) = settle.take()
+                && deadline > Instant::now()
+                && has_beeper
+            {
+                duration = duration.min(deadline.saturating_duration_since(Instant::now()));
+            }
+            if ev.wait(candidates.timeout(duration))? && has_beeper {
+                settle = Some(Instant::now() + Duration::from_millis(100));
+            }
+        }
+    }
+    Ok(())
+}

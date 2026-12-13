@@ -1,0 +1,9 @@
+* text=auto
+*.rs text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.swift text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.plist text eol=lf
+*.yml text eol=lf

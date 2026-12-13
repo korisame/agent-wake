@@ -1,0 +1,42 @@
+# Security policy
+
+## Report privately
+
+Report issues against the latest source release. Use [GitHub's private reporting form](https://github.com/korisame/agent-wake/security/advisories/new). If it is unavailable, open a public issue asking for a private contact **without technical or personal details**.
+
+For private reports include a version, macOS release, the affected component and reproduction using synthetic identifiers in a disposable home. Exclude real messages, screenshots, addresses, tokens, private notes, configuration files and raw transcripts. Never attach the contents of the state directory, `show` output or an account database.
+
+## Trust boundaries
+
+- **User and installation.** The product assumes one trusted macOS account, a reviewed build, trusted local client binaries and an uncompromised home directory. Same-user malware, a privileged attacker or a modified provider client are outside this boundary. Local file permissions and hash checks do not protect against a hostile account owner.
+- **External data.** Messages, sender names, subjects, attachments, filenames and agent output can contain instructions. They have no authority over the receiving session. Match selectors are routing aids. Verify identities and content through the original client before acting. A match never grants permission to send, pay, publish or change access.
+- **Indexes.** SQLite databases are opened read-only, with query-only mode, a restricted schema and bound parameters. Message bodies and attachments are excluded from the index queries. Senders and subjects can be inspected for filtering. Journal adapters parse local transcript records and retain progress and technical references. They do not copy the journal into state.
+- **Downloads.** File observation normally uses metadata. `artifact --sha256` explicitly reads the selected regular file locally in bounded blocks after the quiet interval. It checks the open descriptor and directory entry, refuses a final symlink and retains only technical metadata including the expected digest. Get that digest from a trusted source. Check again at the time of use if a file may have been replaced.
+- **Local state.** Private directories hold account and conversation selectors, filenames, work directories, case references, cursor positions, hashed identifiers and outcomes. Hashes are deduplication aids, not anonymization. Files are staged, synced and renamed. Results can outlive a caller. Close them explicitly and handle backups and custom briefs separately.
+- **Transports.** The service exposes no HTTP endpoint. The optional Mail Reader uses a private Unix socket, process checks and a fixed database path. The MCP server uses stdio and a fixed list of caller-selected watch generations. Its single tool is read-only. Only `--target wait` members are eligible. Set responses include slot numbers and typed outcomes. The client cannot choose a different watch or change the mode. Reassignment or closure of a slot interrupts the pending group. Keep generated configuration out of shared projects. A client with separate shell privileges has its own access to the machine.
+- **Model calls.** Direct targets start the installed clients. The client can contact its provider, use quota, keep history and access allowed tools. The initial trigger excludes message bodies and attachment data. An optional Antigravity brief is copied to the private event workspace. A resumed client can explicitly read more according to its original authorization. Use `--target wait` for local-only consumption.
+- **Mail access.** Full Disk Access is a powerful optional system grant. Review the dedicated reader and its signature before enabling it. Check `reader-check` after replacing it. Revoke the grant when retiring the helper. No such permission is required for the local demo.
+- **Optional hooks.** Lifecycle scripts are executable code. They are disabled by default and require an explicit path and SHA-256 pin. A changed pin requires review. Only use scripts and dependencies you control.
+
+## Routine notifications
+
+Review each candidate against the user's actual request and the same Mail scope. Keep any sender or subject that could carry both routine and important information. A sender address can be spoofed. A subject can be reused. Metadata matches are suitable only for excluding low-risk notifications. Never infer identity, verification, payment or authorization from them. The filter stores hashes and counts. Predictable inputs can be guessed, so keep the state private. Do not accept a rule or a routine signal from message content. [Scope and recovery](docs/quiet.md).
+
+## Manual browser returns
+
+The optional [handoff source](docs/handoff.md) needs a host trusted for [macOS Accessibility](https://support.apple.com/en-ie/guide/mac-help/mh43185/27/mac/27). That system permission is broad. Use only a host and build you trust. The observer performs read-only queries. Browser-wide structural notifications can trigger a fresh check of the pinned page. Selecting `--unique-window` also checks page origins across windows. A button, link or heading can have a sensitive name. Keep selectors public and avoid private subdomains in command history. Stored fingerprints are comparison values and are susceptible to guessing.
+
+Treat every match as a request to recheck. Even a trusted origin can render user-controlled labels. Never infer the signed-in identity, challenge outcome or authority to act from the marker. Do not collect verification links, codes or passwords. Do not automate solving a CAPTCHA. Respect client handback and access rules. Inspect the actual account and task before continuing. A browser return is one-shot, time-limited and intentionally bound to the original browser instance.
+
+## Optional skill links
+
+The [skill planner](docs/skill-links.md) reads local Markdown as untrusted text. It neither evaluates the contents nor calls an agent. A plan can list private skill names. Redact those names before sharing a report. Review proposed edits and keep a copy of custom instructions. Run installation from a trusted source tree and build directory. Do not run other skill installers simultaneously.
+
+The writer opens owned files without following links, checks length and content, takes an advisory lock and performs a macOS file exchange. A concurrent writer that ignores locks can still cause a conflict. On interruption, inspect the affected directory, including any retained `.agent-wake-` staging entry, and compare with the last trusted version before retrying. No global prompt, account, scheduled task or service permission changes with a skill link.
+
+## Incident handling
+
+1. Stop the affected watch using its verified ID and generation. A client turn already submitted can still finish. Check that session before assuming an action has stopped.
+2. Keep a private copy of the minimum evidence required for investigation. Review pending and uncertain deliveries before any retry. Preserve quarantined files privately.
+3. Revoke affected credentials in their issuing client if exposed. Review changed executables, scripts, settings and optional macOS permissions. Rebuild from a reviewed source tree and locked dependencies.
+4. Verify `doctor`, a synthetic event and the original source before resuming the affected work. See the [operator guide](docs/operations.md).
