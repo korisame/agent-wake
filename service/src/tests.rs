@@ -649,6 +649,56 @@ fn local_signal(home: &Path, name: &str) -> Job {
 }
 
 #[test]
+fn counter_backoff_is_bounded_and_extends_only_for_slow_reads() {
+    let slow = Duration::from_millis(350);
+    let fast = slow - Duration::from_millis(1);
+    for (i, delay) in [2, 6, 20, 60].into_iter().enumerate() {
+        assert_eq!(observer::counter_backoff(i, fast), Some(delay));
+        assert_eq!(observer::counter_backoff(i, slow), Some(delay));
+    }
+    assert_eq!(observer::counter_backoff(4, fast), None);
+    assert_eq!(observer::counter_backoff(4, slow), Some(90));
+    assert_eq!(observer::counter_backoff(5, slow), Some(180));
+    assert_eq!(observer::counter_backoff(5, fast), None);
+    assert_eq!(observer::counter_backoff(6, slow), None);
+    assert_eq!(observer::counter_backoff(usize::MAX, slow), None);
+}
+
+#[test]
+fn long_counter_reconnect_reports_its_generation_without_consuming_it() -> Result<()> {
+    use agent_wake::web_badge::{Control, Reading, WebBadge};
+    let dir = tempdir()?;
+    let store = Store::new(dir.path().to_owned())?;
+    let mut job = local_signal(&store.home, "inbox");
+    let mut rule = WebBadge {
+        pid: 42,
+        origin: "https://example.org".into(),
+        path: "/inbox".into(),
+        label: "Unread".into(),
+        role: Control::Toggle,
+        title_label: None,
+        unique_window: true,
+    };
+    rule.normalize()?;
+    job.source = Source::WebBadge(Box::new(rule));
+    job.phase = Phase::Retrying;
+    job.retry = now() + 180;
+    job.attempts = 6;
+    job.generation = 3;
+    let mut baseline = Reading::initial(3);
+    baseline.observe(None);
+    job.cursor.badge = Some(baseline);
+    store.save(&job)?;
+    assert_eq!(store.wait(&job.id, 1, true, Some(3))?, job);
+    assert!(store.wait(&job.id, 0, false, Some(3)).is_err());
+    assert!(store.wait(&job.id, 0, true, Some(2)).is_err());
+    assert!(store.verify_arm(&job.id).is_err());
+    assert_eq!(receipt(&job)["counter_available"], false);
+    assert_eq!(store.get(&job.id)?, job);
+    Ok(())
+}
+
+#[test]
 fn listener_restart_preserves_blocked_readers_and_owns_their_deadlines() -> Result<()> {
     let d = tempdir()?;
     let store = Store::new(d.path().to_owned())?;

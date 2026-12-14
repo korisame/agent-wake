@@ -266,6 +266,12 @@ impl Store {
             if !j.phase.active()
                 || j.phase == Phase::NeedsHost
                 || (arm && j.worker != 0 && matches!(j.phase, Phase::Armed | Phase::Dispatching))
+                // Report the registered generation if the next reconnect
+                // cannot fit in the CLI's remaining verification window.
+                || (arm
+                    && j.phase == Phase::Retrying
+                    && j.cursor.badge.is_some()
+                    && j.retry > now() + end.saturating_duration_since(Instant::now()).as_secs() as i64)
             {
                 return Ok(j);
             }
@@ -470,6 +476,10 @@ impl Store {
             .wait(id, 110, true, None)
             .with_context(|| format!("watch {id} needs verification"))?;
         summary(&j)?;
+        ensure!(
+            j.phase != Phase::Retrying,
+            "counter still reconnecting, check this generation with show before continuing"
+        );
         ensure!(
             !matches!(
                 j.phase,

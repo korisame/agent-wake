@@ -1,5 +1,17 @@
 //! Only a process already authorized for the chosen resource can observe it.
 use super::*;
+
+// A busy application can miss the entire short recovery window. Allow two
+// more attempts only while a failed read itself took at least one AX timeout.
+// A fast missing-pin failure never qualifies for the longer delays.
+pub(super) fn counter_backoff(attempt: usize, elapsed: Duration) -> Option<i64> {
+    match attempt {
+        0..=3 => Some([2, 6, 20, 60][attempt]),
+        4 | 5 if elapsed >= Duration::from_millis(350) => Some([90, 180][attempt - 4]),
+        _ => None,
+    }
+}
+
 pub(super) fn host_events(store: Store, id: String) -> Result<()> {
     let pid = std::process::id();
     let mut candidates = artifact::Candidates::default();
@@ -77,6 +89,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         {
             delay = delay.min(i64::from(n));
         }
+        let read_started = Instant::now();
         let observed = (|| -> Result<bool> {
             if let Source::WebBadge(rule) = &j.source {
                 let reader = match &mut badge {
@@ -169,7 +182,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                     unreachable!()
                 };
                 let time = now();
-                if let Some(&backoff) = [2, 6, 20, 60].get(j.attempts)
+                if let Some(backoff) = counter_backoff(j.attempts, read_started.elapsed())
                     && until > time
                     && return_ui::badge::can_recover(rule, &j.cursor)
                 {

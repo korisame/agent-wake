@@ -48,6 +48,10 @@ The reader subscribes to native Accessibility events before comparing the curren
 
 Switching tabs, navigating away or losing the control can suspend coverage. Inspect `cursor.badge.available` and `doctor`'s `paused_web_badges`. A pause preserves the last count. On an interrupted local read the reader makes bounded reconnection attempts against the saved browser process, login, window and tab or document. A closed browser or missing original pin needs review. Use `recover` from an authorized host only when the same pin is still valid. Otherwise reconcile the inbox, stop the old registration and bind the new one.
 
+After an interrupted read the observer retries after 2, 6, 20 and 60 seconds. If a failed read still takes at least 350 milliseconds, two additional delays of 90 and 180 seconds are available. Each requires another slow failure, the same browser instance and valid access. The existing deadline still applies. Normal operation has no periodic check.
+
+If the next retry falls beyond the command's verification window, the command can return a `retrying` receipt and a nonzero exit status. Keep the ID and generation. Inspect `show` for `armed` and an available count or for a new result. Reconcile any arrivals during the gap before relying on the watch. Avoid a second registration.
+
 The page must remain synchronized and the Mac must be awake for live observation. Some sites suppress updates in background windows or omit accessibility events. A frozen page can still display a valid counter. Test a real arrival before relying on coverage. The reader cannot reconstruct a count which rose and fell while the page or host was unavailable.
 
 ## Reproduce the local test
