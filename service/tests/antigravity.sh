@@ -3,6 +3,7 @@
 # Never use an existing work conversation. Never loosen sandbox settings.
 set -eu
 umask 077
+limit=$(sh "$(dirname "$0")/../packaging/timeout.sh")
 [ "${1:-}" = --live ] || { echo 'Run with --live to use the signed-in Antigravity account (three model turns)'; exit 2; }
 model=${2:-}
 case "$model" in -*|*[!A-Za-z0-9._-]*) echo 'Invalid model ID';exit 2;;esac
@@ -28,7 +29,7 @@ trap 'exit 1' INT TERM HUP
 nonce=$(uuidgen)
 set --
 if [ -n "$model" ]; then set -- --model "$model"; fi
-first=$(/usr/bin/timeout -k 5 240 "$agy" "$@" --settings '{"useG1Credits":false}' --sandbox --disable-slash-commands --print "Isolated Agent Wake synthetic test. Reply with exactly READY-$nonce. Later, only read the test event and save its private receipt with action SEEN using native file tools in its added directory. Never run commands, contact anyone or take any external action." --print-timeout 3m --output-format json)
+first=$("$limit" -k 5 240 "$agy" "$@" --settings '{"useG1Credits":false}' --sandbox --disable-slash-commands --print "Isolated Agent Wake synthetic test. Reply with exactly READY-$nonce. Later, only read the test event and save its private receipt with action SEEN using native file tools in its added directory. Never run commands, contact anyone or take any external action." --print-timeout 3m --output-format json)
 field() { printf '%s' "$1" | plutil -extract "$2" raw -o - -; }
 [ "$(field "$first" status)" = SUCCESS ]
 [ "$(field "$first" response)" = "READY-$nonce" ]

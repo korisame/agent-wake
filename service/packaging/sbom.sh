@@ -12,10 +12,10 @@ trap 'exit 1' INT TERM HUP
 export LC_ALL=C CARGO_NET_OFFLINE=true SOURCE_DATE_EPOCH=0
 cd "$service"
 mkdir -p "$tmp/service/src"
-[ -f ../LICENSE ] && [ ! -L ../LICENSE ] || { echo 'Missing project license' >&2; exit 1; }
+{ [ -f ../LICENSE ] && [ ! -L ../LICENSE ]; } || { echo 'Missing project license' >&2; exit 1; }
 cp ../LICENSE "$tmp/LICENSE"
 for input in Cargo.toml Cargo.lock src/*.rs; do
-  [ -f "$input" ] && [ ! -L "$input" ] || { echo 'Expected regular source files' >&2; exit 1; }
+  { [ -f "$input" ] && [ ! -L "$input" ]; } || { echo 'Expected regular source files' >&2; exit 1; }
   cp "$input" "$tmp/service/$input"
 done
 cd "$tmp/service"

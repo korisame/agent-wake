@@ -8,6 +8,8 @@ For private reports include a version, macOS release, the affected component and
 
 ## Trust boundaries
 
+For process time limits the system command takes precedence. On systems without it, install Homebrew coreutils in a trusted, standard prefix. The CLI checks the resolved path and executable permissions. As with the client executables, the package manager and its installation directories must remain under trusted control.
+
 - **User and installation.** The product assumes one trusted macOS account, a reviewed build, trusted local client binaries and an uncompromised home directory. Same-user malware, a privileged attacker or a modified provider client are outside this boundary. Local file permissions and hash checks do not protect against a hostile account owner.
 - **External data.** Messages, sender names, subjects, attachments, filenames and agent output can contain instructions. They have no authority over the receiving session. Match selectors are routing aids. Verify identities and content through the original client before acting. A match never grants permission to send, pay, publish or change access.
 - **Indexes.** SQLite databases are opened read-only, with query-only mode, a restricted schema and bound parameters. Message bodies and attachments are excluded from the index queries. Senders and subjects can be inspected for filtering. Journal adapters parse local transcript records and retain progress and technical references. They do not copy the journal into state.

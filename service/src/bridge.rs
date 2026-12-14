@@ -26,7 +26,7 @@ impl Peer {
         let listener = UnixListener::bind(&socket)?;
         let ev = Events::new()?;
         ev.readable(&listener)?;
-        let status = Command::new("/usr/bin/timeout")
+        let status = Command::new(deadline::path()?)
             .args(["-k", "2", "12", "/usr/bin/open", "-g", "-j", "-n"])
             .arg(bundle)
             .arg("--args")

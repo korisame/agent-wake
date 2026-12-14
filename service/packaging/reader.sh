@@ -8,11 +8,11 @@ root="$HOME/Library/Application Support/Agent Wake"
 reader="${CARGO_TARGET_DIR:-target}/release/agent-wake-mail-reader"
 manifest="$root/mail-reader.sha256"
 die(){ echo "$*" >&2; exit 1; }
-[ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ] || die 'Run as a macOS login user'
+{ [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; } || die 'Run as a macOS login user'
 [ "$#" -le 1 ] || die 'Too many arguments'
 case "$HOME" in /*) ;; *) die 'Absolute HOME required';; esac
 uid=$(id -u)
-[ -d "$root" ] && [ "$(stat -f '%Lp:%u' "$root")" = "700:$uid" ] || die 'Install the CLI first'
+{ [ -d "$root" ] && [ "$(stat -f '%Lp:%u' "$root")" = "700:$uid" ]; } || die 'Install the CLI first'
 for p in "$HOME" "$HOME/Library" "$HOME/Library/Application Support" "$root" "$HOME/Applications" "$app" "$manifest"; do
   [ ! -L "$p" ] || die "Unexpected link at $p"
   if [ -e "$p" ];then
@@ -28,9 +28,9 @@ cli="$HOME/.local/bin/agent-wake"
 case "$action" in
   install|uninstall) ;;
   upgrade-checked|replace-for-consent)
-    [ -d "$app" ] && [ -f "$manifest" ] || die 'Install and authorize a reader first'
+    { [ -d "$app" ] && [ -f "$manifest" ]; } || die 'Install and authorize a reader first'
     for p in "$HOME/.local" "$HOME/.local/bin" "$cli"; do
-      [ ! -L "$p" ] && [ "$(stat -f '%u' "$p")" = "$uid" ] || die 'Unsafe CLI path'
+      { [ ! -L "$p" ] && [ "$(stat -f '%u' "$p")" = "$uid" ]; } || die 'Unsafe CLI path'
       mode=$(stat -f '%Lp' "$p")
       [ "$((0$mode & 0022))" -eq 0 ] || die 'Unsafe CLI permissions'
     done
@@ -60,14 +60,14 @@ same_identity() {
     /usr/bin/codesign --verify --strict -R="$installed" "$bundle"
 }
 probe() {
-  /usr/bin/timeout -k 3 35 "$cli" reader-check
+  sh packaging/timeout.sh -k 3 35 "$cli" reader-check
 }
 ready() {
   result=$(probe) || return 1
   [ "$result" = 'Mail Reader ready (label support: true, routine support: true)' ]
 }
 if [ "$action" = install ]; then
-  [ -f "$reader" ] && [ -x "$reader" ] && [ ! -L "$reader" ] || die 'Build the release first'
+  { [ -f "$reader" ] && [ -x "$reader" ] && [ ! -L "$reader" ]; } || die 'Build the release first'
 fi
 mkdir -p "$HOME/Applications"
 lock="$root/.maintenance"
@@ -103,12 +103,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 if [ -e "$app" ] || [ -e "$manifest" ];then
-  [ -f "$manifest" ] && [ -f "$app/Contents/MacOS/agent-wake-mail-reader" ] || die 'Incomplete reader install'
-  [ "$(stat -f '%l' "$manifest")" = 1 ] && [ "$(stat -f '%z' "$manifest")" -le 8192 ] || die 'Invalid reader manifest'
+  { [ -f "$manifest" ] && [ -f "$app/Contents/MacOS/agent-wake-mail-reader" ]; } || die 'Incomplete reader install'
+  { [ "$(stat -f '%l' "$manifest")" = 1 ] && [ "$(stat -f '%z' "$manifest")" -le 8192 ]; } || die 'Invalid reader manifest'
   [ "$(wc -l < "$manifest")" -eq 2 ] || die 'Incomplete reader manifest'
   sed -n '2p' "$manifest" | grep -Eq '^[0-9a-f]{64}$' || die 'Invalid reader digest'
   for p in "$app/Contents" "$app/Contents/MacOS" "$app/Contents/MacOS/agent-wake-mail-reader"; do
-    [ ! -L "$p" ] && [ "$(stat -f '%u' "$p")" = "$uid" ] || die "Unexpected reader component at $p"
+    { [ ! -L "$p" ] && [ "$(stat -f '%u' "$p")" = "$uid" ]; } || die "Unexpected reader component at $p"
     mode=$(stat -f '%Lp' "$p")
     [ "$((0$mode & 0022))" -eq 0 ] || die "Writable reader component at $p"
   done
@@ -140,7 +140,7 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$tmp/MailReader.
 install -m 700 "$reader" "$bundle/Contents/MacOS/agent-wake-mail-reader"
 cp packaging/Reader-Info.plist "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
-timeout -k 3 90 xcrun swift packaging/MailReaderIcon.swift "$tmp/MailReader.iconset"
+sh packaging/timeout.sh -k 3 90 xcrun swift packaging/MailReaderIcon.swift "$tmp/MailReader.iconset"
 iconutil -c icns "$tmp/MailReader.iconset" -o "$bundle/Contents/Resources/MailReader.icns"
 codesign --force --options runtime --timestamp=none --sign "${AGENT_WAKE_SIGN_IDENTITY:--}" "$bundle"
 codesign --verify --strict "$bundle"

@@ -12,6 +12,7 @@ mod bridge;
 mod client;
 mod codex;
 mod codex_rpc;
+mod deadline;
 mod dispatch;
 mod health;
 mod listener;
@@ -459,7 +460,14 @@ fn notify_issue() {
     {
         return;
     }
-    let _=Command::new("/usr/bin/timeout").args(["5","/usr/bin/osascript","-e","display notification \"Un’attesa richiede verifica. Controlla agent-wake list --all.\" with title \"Agent Wake\""]).output();
+    if let Ok(limit) = deadline::path() {
+        let _ = Command::new(limit)
+            .args([
+                "5", "/usr/bin/osascript", "-e",
+                "display notification \"Un’attesa richiede verifica. Controlla agent-wake list --all.\" with title \"Agent Wake\"",
+            ])
+            .output();
+    }
 }
 // Only this process or the service (never both) may own a dispatch.
 fn deliver(s: &Store, mut j: Job) -> Result<()> {

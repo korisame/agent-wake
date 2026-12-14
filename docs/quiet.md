@@ -54,7 +54,7 @@ This path requires an armed recurring direct `signal`. A stale producer cannot a
 From `service/` on macOS with the Codex CLI installed, leave a single Apple Mail process running for the observer lifetime check. This opt-in test creates a synthetic SQLite index, an isolated Codex profile and a loopback responder. It neither reads the live Mail index nor contacts a hosted model.
 
 ```sh
-/usr/bin/timeout 110 cargo test --release --locked --features mail-tests \
+sh packaging/timeout.sh 110 cargo test --release --locked --features mail-tests \
   --test codex quiet:: -- --ignored --test-threads=1
 ```
 

@@ -15,9 +15,10 @@ exe="$HOME/.local/bin/agent-wake"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 scope="gui/$(id -u)"
 manifest="$base/install.sha256"
-[ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ] || die 'Run as a macOS login user'
+{ [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; } || die 'Run as a macOS login user'
 [ "$#" -le 1 ] || die 'Too many arguments'
 case "$HOME" in /*) ;; *) die 'Absolute HOME required';; esac
+if [ "$action" = install ]; then limit=$(sh packaging/timeout.sh); fi
 [ "$action" != install ] || { [ -f "$bin" ] && [ -x "$bin" ] && [ ! -L "$bin" ]; } || die 'Build the release first'
 uid=$(id -u)
 # Check each parent before creating anything below it. A hash file identifies
@@ -26,7 +27,7 @@ managed_dir() {
   path=$1
   [ ! -L "$path" ] || die "Unexpected link at $path"
   if [ ! -e "$path" ]; then mkdir "$path"; fi
-  [ -d "$path" ] && [ "$(stat -f '%u' "$path")" = "$uid" ] || die "Unexpected directory at $path"
+  { [ -d "$path" ] && [ "$(stat -f '%u' "$path")" = "$uid" ]; } || die "Unexpected directory at $path"
   perms=$(stat -f '%Lp' "$path")
   [ "$((0$perms & 0022))" -eq 0 ] || die "Writable by others at $path"
   if [ "$2" = private ]; then [ "$perms" = 700 ] || die 'Private state directory required'; fi
@@ -38,7 +39,7 @@ for p in "$base" "$base/pending" "$base/results" "$base/quarantine"; do managed_
 for p in "$exe" "$plist" "$manifest"; do
   [ ! -L "$p" ] || die "Unexpected link at $p"
   if [ -e "$p" ]; then
-    [ -f "$p" ] && [ "$(stat -f '%u:%l' "$p")" = "$uid:1" ] || die "Unexpected file at $p"
+    { [ -f "$p" ] && [ "$(stat -f '%u:%l' "$p")" = "$uid:1" ]; } || die "Unexpected file at $p"
     perms=$(stat -f '%Lp' "$p")
     [ "$((0$perms & 0022))" -eq 0 ] || die "Writable by others at $p"
   fi
@@ -75,10 +76,10 @@ if launchctl print "$scope/$label" >/dev/null 2>&1; then
   registered_here >/dev/null || die 'Service path conflict'
 fi
 if [ -e "$manifest" ]; then
-  [ -f "$exe" ] && [ -f "$plist" ] || die 'Incomplete install, inspect before recovery'
+  { [ -f "$exe" ] && [ -f "$plist" ]; } || die 'Incomplete install, inspect before recovery'
   [ "$(shasum -a 256 "$exe" "$plist")" = "$(cat "$manifest")" ] || die 'Local changes detected, preserve and reconcile before updating'
 elif [ -e "$plist" ] || [ -e "$exe" ] || [ "$loaded" = yes ]; then
-  [ "$action" = install ] && [ "$loaded" = yes ] && [ -f "$exe" ] && [ -f "$plist" ] && [ -n "${AGENT_WAKE_LEGACY_SHA256:-}" ] && [ "$(shasum -a 256 "$exe" | cut -d' ' -f1)" = "$AGENT_WAKE_LEGACY_SHA256" ] || die 'Unmanaged install, verify the existing binary first'
+  { [ "$action" = install ] && [ "$loaded" = yes ] && [ -f "$exe" ] && [ -f "$plist" ] && [ -n "${AGENT_WAKE_LEGACY_SHA256:-}" ] && [ "$(shasum -a 256 "$exe" | cut -d' ' -f1)" = "$AGENT_WAKE_LEGACY_SHA256" ]; } || die 'Unmanaged install, verify the existing binary first'
 elif [ "$action" = uninstall ]; then
   echo 'Already uninstalled'
   exit 0
@@ -133,14 +134,14 @@ rollback=yes
 if [ "$handoff" = yes ];then
   # The old observer processes may still record arrivals but cannot dispatch.
   # Take the service lock once before replacing the listener.
-  timeout -k 2 20 "$bin" prepare-upgrade --stopped
+  "$limit" -k 2 20 "$bin" prepare-upgrade --stopped
 fi
 if [ "$action" = install ]; then
   mv -f "$stage/new-exe" "$exe"
   mv -f "$tmp" "$plist"
   shasum -a 256 "$exe" "$plist" > "$stage/new-manifest"
   mv -f "$stage/new-manifest" "$manifest"
-  if [ "$handoff" = yes ];then timeout -k 3 35 "$exe" recover --handoff;fi
+  if [ "$handoff" = yes ];then "$limit" -k 3 35 "$exe" recover --handoff;fi
   launchctl bootstrap "$scope" "$plist"
   registered_here
   "$exe" --version

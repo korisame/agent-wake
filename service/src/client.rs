@@ -74,7 +74,7 @@ impl Hook {
         let mut input = tempfile::tempfile()?;
         input.write_all(&self.source)?;
         input.rewind()?;
-        let mut c = Command::new("/usr/bin/timeout");
+        let mut c = Command::new(deadline::path()?);
         c.env_clear()
             .env("HOME", home)
             .current_dir(home)

@@ -46,6 +46,15 @@ jobs:
           RUST_VERSION: ${{ matrix.rust }}
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Verify the macOS timeout command
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+        run: |
+          if [[ ! -x /usr/bin/timeout && ! -x "$(brew --prefix)/opt/coreutils/bin/gtimeout" ]]; then
+            brew install coreutils
+          fi
+          sh packaging/timeout.sh -k 1 5 /usr/bin/true
       - name: Verify the full local lifecycle
         if: matrix.full
         env:
@@ -53,7 +62,7 @@ jobs:
         run: |
           sh verify.sh
           cargo build --release --locked --example burst
-          /usr/bin/timeout 120 target/release/examples/burst target/release/agent-wake 2
+          sh packaging/timeout.sh 120 target/release/examples/burst target/release/agent-wake 2
       - name: Verify the committed source archive
         if: matrix.full
         run: sh packaging/source.sh

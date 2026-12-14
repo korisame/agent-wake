@@ -3,7 +3,8 @@
 # verifies two different replies on the ChatGPT subscription.
 set -eu
 umask 077
-[ "$#" = 2 ] && [ "$1" = --live ] || { echo "Usage: sh tests/hermes.sh --live <available-gpt-model>"; exit 2; }
+limit=$(sh "$(dirname "$0")/../packaging/timeout.sh")
+{ [ "$#" = 2 ] && [ "$1" = --live ]; } || { echo "Usage: sh tests/hermes.sh --live <available-gpt-model>"; exit 2; }
 model=$2
 case "$model" in *[!A-Za-z0-9._-]*) exit 2;; gpt-?*) :;;*) exit 2;;esac
 exe="$HOME/.local/bin/agent-wake"
@@ -27,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 nonce=$(uuidgen | cut -c1-8)
-first=$(/usr/bin/timeout -k 5 180 "$hm" --safe-mode --provider openai-codex --model "$model" --toolsets todo --usage-file "$scratch/usage.json" -z "Isolated notification test. Do not call tools. Reply now only with READY-$nonce. On each later message consisting of exactly Agent Wake, reply with only the next integer starting at 1.")
+first=$("$limit" -k 5 180 "$hm" --safe-mode --provider openai-codex --model "$model" --toolsets todo --usage-file "$scratch/usage.json" -z "Isolated notification test. Do not call tools. Reply now only with READY-$nonce. On each later message consisting of exactly Agent Wake, reply with only the next integer starting at 1.")
 [ "$first" = "READY-$nonce" ]
 field() { printf '%s' "$1" | plutil -extract "$2" raw -o - -; }
 sid=$(plutil -extract session_id raw "$scratch/usage.json")

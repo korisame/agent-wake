@@ -2,8 +2,9 @@
 # Opt-in macOS integration test. Register a disposable, uniquely named job
 # outside the login directories. Never unload or restart a user's listener.
 set -eu
-[ "$#" = 1 ] && [ "$1" = --live ] || { echo 'Usage: sh tests/launchd.sh --live' >&2; exit 2; }
+{ [ "$#" = 1 ] && [ "$1" = --live ]; } || { echo 'Usage: sh tests/launchd.sh --live' >&2; exit 2; }
 umask 077
+limit=$(sh "$(dirname "$0")/../packaging/timeout.sh")
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 die() { echo "$*" >&2; exit 1; }
 uid=$(id -u)
@@ -11,7 +12,7 @@ uid=$(id -u)
 scope=gui/$uid
 launchctl print "$scope" >/dev/null || die 'Missing GUI login'
 bin=${CARGO_TARGET_DIR:-target}/release/agent-wake
-[ -f "$bin" ] && [ -x "$bin" ] && [ ! -L "$bin" ] || die 'Build the release first'
+{ [ -f "$bin" ] && [ -x "$bin" ] && [ ! -L "$bin" ]; } || die 'Build the release first'
 tag=$(uuidgen | tr '[:upper:]' '[:lower:]')
 [ -n "$tag" ] || die 'Unique test label required'
 label=local.agent-wake.recovery-test.$tag
@@ -36,7 +37,7 @@ cleanup() {
     echo "Inspect $job and $dir. Test cleanup was not confirmed." >&2
     exit 1
   fi
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -f '%d:%i' "$dir")" = "$identity" ] ||
+  { [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -f '%d:%i' "$dir")" = "$identity" ]; } ||
     die 'Test directory changed'
   rm -rf "$dir"
   exit "$result"
@@ -47,10 +48,10 @@ mkdir -p "$home/.local/bin"
 install -m 700 "$bin" "$exe"
 cmp "$bin" "$exe"
 aw() {
-  (cd "$home" && env -i HOME="$home" PATH="$PATH" /usr/bin/timeout -k 2 28 "$exe" "$@")
+  (cd "$home" && env -i HOME="$home" PATH="$PATH" "$limit" -k 2 28 "$exe" "$@")
 }
 aw list --all >"$dir/empty"
-[ ! -s "$dir/empty" ] && [ -d "$base/pending" ] || die 'Private home unavailable'
+{ [ ! -s "$dir/empty" ] && [ -d "$base/pending" ]; } || die 'Private home unavailable'
 plutil -create xml1 "$plist"
 plutil -insert Label -string "$label" "$plist"
 plutil -insert ProgramArguments -json '[]' "$plist"

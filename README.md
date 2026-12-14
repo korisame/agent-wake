@@ -12,7 +12,7 @@ Agent Wake is a Rust CLI for macOS. A per-user LaunchAgent listens for local eve
 
 ## Quick start
 
-Use a regular macOS login with Xcode Command Line Tools, `/usr/bin/timeout` and Rust 1.90 or later with rustfmt and Clippy. The first build fetches the locked crates. SQLite is bundled. No agent, mailbox or messaging account is needed for the demo.
+Use a regular macOS login with Xcode Command Line Tools and Rust 1.90 or later with rustfmt and Clippy. The first build fetches the locked crates. SQLite is bundled. No agent, mailbox or messaging account is needed for the demo. On Macs without `/usr/bin/timeout`, run `brew install coreutils` first. The service supports the standard Homebrew locations on Apple silicon and Intel.
 
 Clone the repository or open the extracted source archive. Skip these two lines if you already have the source.
 

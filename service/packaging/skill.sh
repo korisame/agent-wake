@@ -7,7 +7,7 @@ umask 077
 die() { echo "$*" >&2; exit 1; }
 usage() { die 'Usage: sh packaging/skill.sh codex|agy|claude|hermes [install|check|uninstall|plan|install-linked|check-links|unlink] [--table] [--only KEY ...] [--route ROUTE]'; }
 [ "$#" -ge 1 ] || usage
-[ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ] || die 'Run as a macOS login user'
+{ [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; } || die 'Run as a macOS login user'
 case "$HOME" in /*) ;; *) die 'Absolute HOME required';; esac
 client=$1
 action=${2:-install}
@@ -32,7 +32,7 @@ case "$action" in
     build=${CARGO_TARGET_DIR:-target}
     case "$build" in /*) ;; *) build=$service/$build ;; esac
     tool="$build/release/agent-wake"
-    [ -x "$tool" ] && [ -f "$tool" ] && [ ! -L "$tool" ] || die 'Run sh verify.sh from service first'
+    { [ -x "$tool" ] && [ -f "$tool" ] && [ ! -L "$tool" ]; } || die 'Run sh verify.sh from service first'
     case "$action" in
       install-linked)
         # Reject unknown selections before installing the core. Never pass
@@ -54,7 +54,7 @@ case "$action" in
 esac
 cd "$(dirname "$0")/../.."
 source_file="$PWD/SKILL.md"
-[ -f "$source_file" ] && [ ! -L "$source_file" ] && [ "$(stat -f %z "$source_file")" -le 65536 ] || die 'Use the full Agent Wake source package'
+{ [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ "$(stat -f %z "$source_file")" -le 65536 ]; } || die 'Use the full Agent Wake source package'
 grep -Fxq 'name: agent-wake' "$source_file" || die 'Unexpected skill'
 grep -Fxq '<!-- agent-wake:skill-event-v1 -->' "$source_file" || die 'Unsupported skill'
 uid=$(id -u)
@@ -73,7 +73,7 @@ secure_dir() {
     if [ "$action" = uninstall ]; then echo 'Already uninstalled';exit 0;fi
     mkdir "$1"
   fi
-  [ -d "$1" ] && [ "$(stat -f %u "$1")" = "$uid" ] || die "Unexpected directory $1"
+  { [ -d "$1" ] && [ "$(stat -f %u "$1")" = "$uid" ]; } || die "Unexpected directory $1"
   perms=$(stat -f '%Lp' "$1")
   [ "$((0$perms & 0022))" -eq 0 ] || die "Writable by others at $1"
 }
@@ -84,7 +84,7 @@ secure_dir "$HOME/$base/skills"
 secure_dir "$folder"
 [ ! -L "$file" ] || die 'Preserving linked skill'
 if [ -e "$file" ]; then
-  [ -f "$file" ] && [ "$(stat -f '%u:%l' "$file")" = "$uid:1" ] || die 'Unexpected skill file'
+  { [ -f "$file" ] && [ "$(stat -f '%u:%l' "$file")" = "$uid:1" ]; } || die 'Unexpected skill file'
   mode=$(stat -f '%Lp' "$file")
   [ "$((0$mode & 0022))" -eq 0 ] || die 'Unexpected skill permissions'
   cmp -s "$source_file" "$file" || die "Preserving a different skill. Compare $file with $source_file"

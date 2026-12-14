@@ -77,7 +77,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let receipt = temp.path().join("usage.json");
-    let status = Command::new("/usr/bin/timeout")
+    let status = Command::new(deadline::path()?)
         .current_dir(&job.cwd)
         .env_clear()
         .envs(

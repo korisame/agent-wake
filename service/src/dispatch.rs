@@ -46,10 +46,7 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
         }
     }
     if job.target != Target::Wait {
-        ensure!(
-            Path::new("/usr/bin/timeout").is_file(),
-            "system timeout required"
-        );
+        deadline::path()?;
     }
     match job.target {
         Target::Wait => (),
@@ -93,7 +90,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
     }
     let packet = agy::Transfer::create(home, job)?;
     let mut out = tempfile::tempfile()?;
-    let mut cmd = Command::new("/usr/bin/timeout");
+    let mut cmd = Command::new(deadline::path()?);
     cmd.current_dir(&job.cwd)
         .args(["-k", "10", "900"])
         .arg(home.join(".local/bin/agy"))

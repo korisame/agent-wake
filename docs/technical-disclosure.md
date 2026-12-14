@@ -57,7 +57,7 @@ cd service
 sh verify.sh
 cargo build --locked --release --example burst
 release="${CARGO_TARGET_DIR:-target}/release"
-/usr/bin/timeout 120 "$release/examples/burst" "$release/agent-wake" 4
+sh packaging/timeout.sh 120 "$release/examples/burst" "$release/agent-wake" 4
 ```
 
 The burst exercise holds an anchor watch, uses 63 more across four generations, alternates delivery with and without the listener running, and checks that the final count is 252 with no residual watches. Inspect the following executable examples for specific edge cases.

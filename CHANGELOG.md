@@ -4,6 +4,7 @@
 
 First standalone public source release. See the [technical disclosure](docs/technical-disclosure.md) for the design, limitations and reproduction steps. Commercial use is allowed under the [Agent Wake License 1.0](LICENSE).
 
+- Support macOS systems that lack the native timeout command through a fixed Homebrew coreutils installation. Check the same executable for isolated clients and installation scripts.
 - Compare signing requirements before replacing a Mail Reader and check access after a compatible upgrade. A changed identity needs an explicit `replace-for-consent` and owner verification. Support moving an active watch from an older reader to a Mail-authorized host.
 - Keep known routine events out of normal client turns. Add previewable, watch-specific Mail rules and a generation-checked routine signal. Preserve a bounded technical record and forward unfamiliar messages in mixed batches. Expose older readers that cannot filter.
 - Resume after a manual browser step with `handoff` on macOS. Pin the browser instance, original tab or document, exact return origin and a specific public control. Support a previously disabled button, a known starting origin and an optional waiting landmark.

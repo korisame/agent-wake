@@ -10,7 +10,7 @@ die() { echo "$*" >&2; exit 1; }
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 cd "$root"
 manifest=service/packaging/source-files.txt
-[ -f "$manifest" ] && [ -f SKILL.md ] && [ -f service/Cargo.toml ] || die 'Use a complete Agent Wake checkout'
+{ [ -f "$manifest" ] && [ -f SKILL.md ] && [ -f service/Cargo.toml ]; } || die 'Use a complete Agent Wake checkout'
 commit=$(git rev-parse --verify 'HEAD^{commit}')
 checkout=$(git rev-parse --show-toplevel)
 prefix=$(git rev-parse --show-prefix)
@@ -50,7 +50,7 @@ sed 's@^\./@@' "$work/found" | sort > "$work/files"
 cmp "$manifest" "$work/files" >&2 || die 'Archive file list mismatch'
 while read -r mode hash path; do
   file=$extracted/$path
-  [ -f "$file" ] && [ ! -L "$file" ] || die 'Expected an extracted regular file'
+  { [ -f "$file" ] && [ ! -L "$file" ]; } || die 'Expected an extracted regular file'
   [ "$(git hash-object --no-filters "$file")" = "$hash" ] || die "Content mismatch in $path"
   case "$mode" in
     100755) [ -x "$file" ] || die "Missing executable permission in $path";;

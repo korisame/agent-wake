@@ -1,0 +1,3 @@
+/usr/bin/timeout
+/opt/homebrew/opt/coreutils/bin/gtimeout
+/usr/local/opt/coreutils/bin/gtimeout

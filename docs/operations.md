@@ -1,12 +1,14 @@
 # Operating Agent Wake
 
-Run commands in `service/` unless noted otherwise. Use a standard Mac login, no `sudo`. This release targets macOS with `/usr/bin/timeout` and a GUI launchd domain. Local verification used macOS 27.2 on Apple Silicon. The Intel build ran under Rosetta. macOS 26 is a CI target. Other operating systems require a different event backend.
+Run commands in `service/` unless noted otherwise. Use a standard Mac login, no `sudo`. This release targets macOS with a GUI launchd domain. Local verification used macOS 27.2 on Apple Silicon. The Intel build ran under Rosetta. macOS 26 is a CI target. Other operating systems require a different event backend.
 
 ## Install and check
 
+Run `sh packaging/timeout.sh` in `service/` to check the timeout utility. It prefers the system binary. On macOS releases without it, use [Homebrew coreutils](https://formulae.brew.sh/formula/coreutils) with `brew install coreutils`. The installer and the installed service resolve the same fixed paths on Apple silicon and Intel. They check the executable's location, ownership and write permissions. Neither searches your shell's `PATH` for a substitute. Keep the selected tool installed while using the service.
+
 ```sh
 xcode-select -p
-test -x /usr/bin/timeout
+sh packaging/timeout.sh
 rustc --version
 cargo --version
 sh verify.sh
@@ -134,7 +136,7 @@ For browser handoffs, read the [opt-in Safari test](handoff.md#reproduce-the-bro
 sh verify.sh --benchmark
 cargo build --release --locked --example burst
 release="${CARGO_TARGET_DIR:-target}/release"
-/usr/bin/timeout 120 "$release/examples/burst" "$release/agent-wake" 4
+sh packaging/timeout.sh 120 "$release/examples/burst" "$release/agent-wake" 4
 ```
 
 These checks use disposable homes. The latency example reports 31 warm samples per event type, including CLI startup and local persistence. The burst example holds one anchor and 63 additional watches, alternates live and stopped delivery, and checks generation and cleanup. Network, provider latency and source synchronization are outside these numbers.
@@ -144,7 +146,7 @@ These checks use disposable homes. The latency example reports 31 warm samples p
 - The [routine delivery test](quiet.md#repeat-the-desktop-check) uses a temporary Mail index and the installed Codex client with a loopback model. It checks the transcript before and after a silent generation.
 - `cargo test --release --locked --test mail -- --ignored --test-threads=1` needs one running Mail process for lifetime tracking. Two synthetic indexes exercise a pending review and explicit recovery from an older reader, including refusal when the selected account changes.
 
-- `/usr/bin/timeout 90 cargo test --release --locked --test codex -- --ignored` uses the installed CLI, temporary profiles and a simulated model on loopback. It covers the desktop queue and two consecutive tool results when the first handler rearms before replying.
+- `sh packaging/timeout.sh 90 cargo test --release --locked --test codex -- --ignored` uses the installed CLI, temporary profiles and a simulated model on loopback. It covers the desktop queue and two consecutive tool results when the first handler rearms before replying.
 - `sh tests/antigravity.sh --live "$model"` uses a new conversation and three real model turns on the configured Google account. It checks two receipts, rearm, duplicate and late signals.
 - `sh tests/hermes.sh --live "$model"` uses a dedicated ChatGPT-backed session and three real turns. It checks the persisted sequence and subscription receipts. Both client tests can consume quota and leave test conversations.
 - `sh tests/launchd.sh --live` uses a separate, temporary GUI launchd job and a disposable home under the user's Caches directory. Build the release first. It verifies queue activation, an offline file arrival, automatic restart on a pending queue and two generations. It sends SIGTERM only to its own unique job, unregisters it and checks for residual test watches. It does not reboot the Mac or start a model.

@@ -33,6 +33,8 @@ service/packaging/sbom.sh
 service/packaging/skill.sh
 service/packaging/source-files.txt
 service/packaging/source.sh
+service/packaging/timeout.sh
+service/packaging/timeouts.txt
 service/src/agy.rs
 service/src/artifact.rs
 service/src/bridge.rs
@@ -40,6 +42,7 @@ service/src/client.rs
 service/src/codex.rs
 service/src/codex_rpc.rs
 service/src/codex_tests.rs
+service/src/deadline.rs
 service/src/dispatch.rs
 service/src/events.rs
 service/src/handoff.rs

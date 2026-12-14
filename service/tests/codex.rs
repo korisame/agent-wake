@@ -1,5 +1,5 @@
 //! Optional Codex contract test. Real CLI, isolated home, loopback-only model.
-//! Run with: /usr/bin/timeout 90 cargo test --release --locked --test codex -- --ignored
+//! Run with: sh packaging/timeout.sh 90 cargo test --release --locked --test codex -- --ignored
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
