@@ -14,19 +14,22 @@ on run args
       set URL of tab 1 of w to href
       return reserved
     end if
-    set previous to id of every window
+    set previous to get id of every window
     make new document with properties {URL:href}
     repeat 40 times
-      repeat with wid in (id of every window)
-        set candidate to wid as integer
-        if candidate is not in previous then
-          try
+      -- Materialize Safari's list before iterating. A live object specifier
+      -- for item N of id of every window can fail coercion after opening.
+      set candidates to get id of every window
+      repeat with wid in candidates
+        try
+          set candidate to (contents of wid) as integer
+          if candidate is not in previous then
             set w to (first window whose id is candidate)
             considering case
               if (count of tabs of w) is 1 and (URL of tab 1 of w) is href then return candidate
             end considering
-          end try
-        end if
+          end if
+        end try
       end repeat
       delay 0.08
     end repeat
@@ -92,11 +95,19 @@ const PAGE: &str = r#"<!doctype html><meta charset="UTF-8">
 <h1>Local browser test</h1><p>No sign-in or interaction needed.</p>
 <button id=pending>Waiting locally</button><section></section>
 <div id=badges><input type=checkbox aria-label="Local unread 3"></div>
+<a id=direct href='#inbox' aria-label="Direct messages">Inbox</a>
 <script>
 const output = document.querySelector('section'), p = document.getElementById('pending');
 const badges = document.getElementById('badges'), original = location.pathname;
 const events = new EventSource('./events');
 events.onmessage = event => {
+  if (event.data.startsWith('direct ')) {
+    const count = event.data.split(' ')[1];
+    document.getElementById('direct').setAttribute('aria-label',count==='0' ?
+      'Direct messages' : 'Direct messages with notifications');
+    document.title = count==='0' ? 'Agent Wake local test' : '('+count+') Agent Wake local test';
+    return;
+  }
   if (event.data.startsWith('badge ')) {
     const [,count,mode] = event.data.split(' ');
     const path = mode === 'wrong' ? './different' : original;
@@ -231,6 +242,68 @@ fn safari() -> Result<String> {
     let pid = pid.trim();
     ensure!(pid.parse::<u32>()? > 1);
     Ok(pid.to_string())
+}
+
+#[test]
+#[ignore = "requires running Safari, Accessibility and Automation permission"]
+fn empty_inbox_link_and_numbered_title_wake_once() -> Result<()> {
+    let pid = safari()?;
+    let tmp = tempfile::tempdir()?;
+    let h = tmp.path();
+    let page = local_page(None)?;
+    let path = page
+        .url
+        .strip_prefix(&page.origin)
+        .unwrap()
+        .split('?')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (origin, mut window, mut changes) = page.open()?;
+    let source = &[
+        "web-badge",
+        "--pid",
+        &pid,
+        "--origin",
+        &origin,
+        "--path",
+        &path,
+        "--unique-window",
+        "--role",
+        "link",
+        "--label",
+        "Direct messages",
+        "--title-label",
+        "Agent Wake local test",
+    ][..];
+    let test = [
+        &["listen", "--timeout", "0"][..],
+        source,
+        &["--zero-on-bare-link"],
+    ]
+    .concat();
+    wait_until(|| support::run(h, &test).is_ok_and(|v| v["count"] == 0))?;
+    let strict = [&["listen", "--timeout", "0"][..], source].concat();
+    ensure!(!support::command(h, &strict).output()?.status.success());
+    let start = [
+        &["listen", "--ready", "--timeout", "12"][..],
+        source,
+        &["--zero-on-bare-link"],
+    ]
+    .concat();
+    let mut child = support::command(h, &start).stdout(Stdio::piped()).spawn()?;
+    let mut input = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    ensure!(serde_json::from_str::<Value>(&line)?["state"] == "listening");
+    writeln!(changes, "data: direct 1\n")?;
+    line.clear();
+    input.read_line(&mut line)?;
+    let out: Value = serde_json::from_str(&line)?;
+    ensure!(child.wait()?.success() && out["state"] == "matched" && out["count"] == 1);
+    ensure!(input.fill_buf()?.is_empty());
+    window.close()?;
+    Ok(())
 }
 
 #[test]

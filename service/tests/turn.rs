@@ -29,6 +29,7 @@ fn codex_endings_preserve_gaps_and_ignore_copies() -> Result<()> {
     let src = Source::Turn(Turn {
         harness: Harness::Codex,
         from_session: sid,
+        from_profile: None,
         transcript: None,
     });
     let mut cur = src.snapshot(h, None)?;
@@ -78,6 +79,7 @@ fn antigravity_final_only_on_same_runtime() -> Result<()> {
         let src = Source::Turn(Turn {
             harness,
             from_session: sid,
+            from_profile: None,
             transcript: None,
         });
         let mut cur = src.snapshot(d.path(), None)?;
@@ -115,6 +117,7 @@ fn claude_sidechains_tools_and_foreign_session_cannot_trigger() -> Result<()> {
     let mut src = Source::Turn(Turn {
         harness: Harness::Claude,
         from_session: sid.clone(),
+        from_profile: None,
         transcript: Some(file),
     });
     src.normalize()?;
@@ -160,6 +163,7 @@ fn hermes_reads_only_final_local_turns_and_fails_on_rebinding() -> Result<()> {
     let src = Source::Turn(Turn {
         harness: Harness::Hermes,
         from_session: sid.clone(),
+        from_profile: None,
         transcript: None,
     });
     let mut c = src.snapshot(d.path(), None)?;
@@ -180,5 +184,35 @@ fn hermes_reads_only_final_local_turns_and_fails_on_rebinding() -> Result<()> {
     assert!(!src.check(d.path(), &mut c, 0, false)?);
     db.execute_batch("UPDATE sessions SET started_at=99.0")?;
     assert!(src.check(d.path(), &mut c, 0, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn hermes_turn_pins_one_named_profile_and_rejects_links() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let dir = d.path().join(".hermes/profiles/reviewer");
+    fs::create_dir_all(&dir)?;
+    let id = format!("local-{}", "dc".repeat(32));
+    let db = Connection::open(dir.join("state.db"))?;
+    db.execute_batch("CREATE TABLE sessions(id TEXT,started_at REAL,source TEXT,archived INT);
+        CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id TEXT,role TEXT,finish_reason TEXT,active INT);")?;
+    db.execute("INSERT INTO sessions VALUES(?1,1,'cli',0)", [&id])?;
+    let mut source = Turn {
+        harness: Harness::Hermes,
+        from_profile: Some("reviewer".into()),
+        from_session: id.clone(),
+        transcript: None,
+    };
+    source.normalize()?;
+    let mut c = source.snapshot(d.path())?;
+    db.execute("INSERT INTO messages(session_id,role,finish_reason,active) VALUES(?1,'assistant','stop',1)",[&id])?;
+    ensure!(source.check(d.path(), &mut c)? && c.ending == Some(Ending::Completed));
+    std::os::unix::fs::symlink(&dir, dir.with_file_name("alias"))?;
+    for name in ["alias", "../reviewer", "default", "missing"] {
+        source.from_profile = Some(name.into());
+        ensure!(source.snapshot(d.path()).is_err());
+    }
+    source.harness = Harness::Codex;
+    ensure!(source.normalize().is_err());
     Ok(())
 }

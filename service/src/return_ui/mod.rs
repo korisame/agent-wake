@@ -3,6 +3,7 @@
 mod ax;
 pub mod badge;
 mod reader;
+pub(crate) mod window;
 pub use reader::Reader;
 
 use agent_wake::{handoff::Handoff, process, sources::Cursor};

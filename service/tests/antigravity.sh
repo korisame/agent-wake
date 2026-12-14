@@ -9,7 +9,7 @@ model=${2:-}
 case "$model" in -*|*[!A-Za-z0-9._-]*) echo 'Invalid model ID';exit 2;;esac
 exe="$HOME/.local/bin/agent-wake"
 agy="$HOME/.local/bin/agy"
-"$exe" doctor
+"$exe" doctor --service-only --wait 30
 [ -x "$agy" ] || { echo 'Missing Antigravity CLI' >&2; exit 1; }
 scratch=$(mktemp -d "$HOME/Library/Application Support/Agent Wake/agy-test.XXXXXXXX")
 cd "$scratch"
@@ -59,4 +59,4 @@ done
 "$exe" finish "$id" --generation 2
 if "$exe" show "$id" > /dev/null 2>&1;then echo 'Residual probe' >&2;exit 1;fi
 id=''
-"$exe" doctor
+"$exe" doctor --service-only --wait 30

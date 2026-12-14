@@ -1,6 +1,6 @@
 #!/bin/sh
-# Opt-in live tests. Starts an isolated, text-only Hermes session and
-# verifies two different replies on the ChatGPT subscription.
+# Opt-in test for one known subscription route. Other provider contracts
+# use the isolated, offline tests in hermes_profiles.rs.
 set -eu
 umask 077
 limit=$(sh "$(dirname "$0")/../packaging/timeout.sh")
@@ -9,7 +9,7 @@ model=$2
 case "$model" in *[!A-Za-z0-9._-]*) exit 2;; gpt-?*) :;;*) exit 2;;esac
 exe="$HOME/.local/bin/agent-wake"
 hm="$HOME/.local/bin/hermes"
-"$exe" doctor
+"$exe" doctor --service-only --wait 30
 [ -x "$hm" ] || { echo 'Missing Hermes CLI' >&2; exit 1; }
 scratch=$(mktemp -d "$HOME/Library/Application Support/Agent Wake/hermes-test.XXXXXXXX")
 cd "$scratch"
@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 nonce=$(uuidgen | cut -c1-8)
-first=$("$limit" -k 5 180 "$hm" --safe-mode --provider openai-codex --model "$model" --toolsets todo --usage-file "$scratch/usage.json" -z "Isolated notification test. Do not call tools. Reply now only with READY-$nonce. On each later message consisting of exactly Agent Wake, reply with only the next integer starting at 1.")
+first=$("$limit" -k 5 180 "$hm" --profile default --safe-mode --provider openai-codex --model "$model" --toolsets todo --usage-file "$scratch/usage.json" -z "Isolated notification test. Do not call tools. Reply now only with READY-$nonce. On each later message consisting of exactly Agent Wake, reply with only the next integer starting at 1.")
 [ "$first" = "READY-$nonce" ]
 field() { printf '%s' "$1" | plutil -extract "$2" raw -o - -; }
 sid=$(plutil -extract session_id raw "$scratch/usage.json")
@@ -38,7 +38,8 @@ case "$sid" in local-*) :;; *) exit 1;;esac
 suffix=$(printf '%s' "$sid"|cut -c7-)
 case "$suffix" in *[!a-f0-9]*|'') exit 1;; esac
 [ "$(printf '%s' "$sid"|wc -c)" -eq 70 ]
-arm=$("$exe" watch --target hermes --session "$sid" --until "$(($(date +%s)+2400))" signal "synthetic-$nonce")
+"$exe" hermes-check --session "$sid" --hermes-provider openai-codex
+arm=$("$exe" watch --target hermes --session "$sid" --hermes-provider openai-codex --until "$(($(date +%s)+2400))" signal "synthetic-$nonce")
 id=$(field "$arm" id)
 for gen in 1 2;do
   [ "$(field "$arm" generation)" = "$gen" ]
@@ -62,4 +63,4 @@ done
 "$exe" finish "$id" --generation 2 >/dev/null
 if "$exe" show "$id" >/dev/null 2>&1;then echo 'Residual probe' >&2;exit 1;fi
 id=''
-"$exe" doctor
+"$exe" doctor --service-only --wait 30

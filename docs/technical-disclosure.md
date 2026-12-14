@@ -48,6 +48,14 @@ For a recurring direct Mail watch an operator can choose a message previously ob
 
 The bounded decision record contains counts and times. A reviewed local signal can take a similar silent path. Counting uses a distinct [per-message queue](../service/src/messages.rs) of references and fingerprints. Splitting a batch and advancing the source cursor happen together. Subsequent generations drain the queue without rewinding the source, and a configured count truncates excess references. Routine filtering is disabled for counters and local waits.
 
+## File arrivals, status and selective cancellation
+
+The [foreground consumer](../service/src/listen.rs) can bind a passive source without allocating a durable job. It subscribes before the first comparison and after each event. Interruption wakes the kernel wait so the caller's client lease can close. The saved implementation can also observe a [folder with a variable final filename](../service/src/arrival.rs). It pins the directory, excludes an initial set of matching file objects and tracks each new candidate independently. Subscribing to the file as well as the directory detects a writer filling an initially empty file. An object that survives rearm remains eligible unless it was already handled. The selected path is resolved against a fresh fingerprint only when requested.
+
+The [dashboard projection](../service/src/dashboard.rs) separates current technical state from optional bounded history. A watch can change while the user is considering a stop. The dashboard supplies the generation and requires a still-pending watch with no recorded event under the same lock as removal. An event observed before that check remains available for handling.
+
+The [direct message reader](../service/src/whatsapp.rs) takes the committed high-water mark separately from reservations. It checks a bounded overlap for late changes and deduplicates stanza identifiers. An [application notification](../service/src/alerts.rs) or [native window title](../service/src/return_ui/window.rs) instead records a hint to revisit the actual source. A [quota producer](../service/src/agy_usage.rs) can react to completed turns and submit fractional thresholds without importing client credentials.
+
 ## Reproduce the boundaries
 
 Use a macOS user session with the [build prerequisites](../README.md#quick-start). From the root of the tagged checkout run the following. These checks use synthetic data and disposable homes. They need no live agent account.
@@ -70,5 +78,9 @@ The burst exercise holds an anchor watch, uses 63 more across four generations, 
 | Read-only group scope and invalid references | [Set tests](../service/tests/sets.rs) |
 | Original tab, unexpected controls and expiry | [Browser tests](../service/tests/handoff.rs) and [opt-in local browser fixture](../service/tests/support/browser.rs) |
 | Visible client tokens compared with local suppression | [Opt-in transcript test](quiet.md#repeat-the-desktop-check) |
+| Foreground cancellation and independent arrival timers | [Foreground tests](../service/tests/listen.rs) and [folder tests](../service/tests/arrival.rs) |
+| Scoped private dashboard, raced delivery and stop | [Projection tests](../service/tests/dashboard.rs) and [native tests](../service/tests/DashboardTests.swift) |
+| Late message updates and notification withdrawal | [WhatsApp tests](../service/tests/whatsapp.rs) and [alert tests](../service/tests/alerts.rs) |
+| Scoped Hermes routing and quota samples | [Profile tests](../service/tests/hermes_profiles.rs) and [Antigravity tests](../service/tests/agy_usage.rs) |
 
 Recovery is limited to state the source still exposes. A transient file can disappear while offline. A source can lose permission or change its schema. A UI marker can become stale after delivery. A receipt proves a particular stage of the protocol, never the success of the user's underlying task.

@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::Value;
 
-pub fn doctor(store: &Store, wait: Duration) -> Result<()> {
+pub fn doctor(store: &Store, wait: Duration, service_only: bool) -> Result<()> {
     let end = Instant::now() + wait;
     loop {
         let mut events = Events::new()?;
@@ -10,11 +10,18 @@ pub fn doctor(store: &Store, wait: Duration) -> Result<()> {
             events.watch(&store.folder(true))?;
             events.watch(&store.folder(false))?;
         }
-        let (report, recovering) = snapshot(store)?;
+        let (mut report, recovering) = snapshot(store)?;
         let remaining = end.saturating_duration_since(Instant::now());
         if recovering && !remaining.is_zero() {
             events.wait(remaining)?;
             continue;
+        }
+        if service_only {
+            // An isolated readiness probe cannot consume someone else's
+            // delivery. Keep both the full verdict and all review counts.
+            report["scope"] = "service".into();
+            report["all_ok"] = report["ok"].clone();
+            report["ok"] = report["service_ready"].clone();
         }
         output!("{}", report);
         ensure!(
@@ -47,12 +54,15 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     };
     let mut invalid = 0;
     let mut paused_badges = 0;
+    let mut paused_windows = 0;
     let events = Events::new()?;
     for j in &live {
-        let paused = matches!(j.source, Source::WebBadge(_))
+        let paused = j.source.counter_pid().is_some()
             && !j.emitted
             && j.cursor.badge.is_none_or(|b| !b.available);
-        if paused {
+        if paused && matches!(j.source, Source::WindowBadge(_)) {
+            paused_windows += 1;
+        } else if paused {
             paused_badges += 1;
         }
         if j.worker == 0
@@ -95,26 +105,26 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         Ok(false) => "disabled",
         Err(_) => "invalid",
     });
-    let ok = registered
-        && launch_ok
-        && !hooks.contains(&"invalid")
-        && invalid + failed + unattended + quarantine == 0;
+    let service_ready =
+        registered && launch_ok && !hooks.contains(&"invalid") && invalid + quarantine == 0;
+    let ok = service_ready && failed + unattended == 0;
     let recovering = registered
         && !hooks.contains(&"invalid")
-        && failed + unattended + quarantine == 0
+        && quarantine == 0
         && !live.iter().any(|j| j.phase == Phase::NeedsHost)
         && (!launch_ok
             || live
                 .iter()
                 .any(|j| j.worker == 0 || matches!(j.phase, Phase::Starting | Phase::Retrying)));
     let report = serde_json::json!({
-        "version":env!("CARGO_PKG_VERSION"), "ok":ok, "current_login":launch_ok,
+        "version":env!("CARGO_PKG_VERSION"), "ok":ok, "service_ready":service_ready,"current_login":launch_ok,
         "restored":live.iter().filter(|j|j.runtime.restored>0).count(),
         "needs_host":live.iter().filter(|j|j.phase==Phase::NeedsHost).count(),
         "mail_readers":live.iter().filter(|j|j.runtime.bridge).count(),
         "unfiltered":live.iter().filter(|j|j.runtime.bridge && j.runtime.unfiltered).count(),
         "registered":registered, "active":live.len(), "degraded":invalid,
         "paused_web_badges":paused_badges,
+        "paused_window_badges":paused_windows,
         "lifecycle":{"beeper":hooks[0], "mail":hooks[1]},
         "attention":failed, "unhandled":unattended, "quarantined":quarantine,
         "codex":dispatch::codex_path(&store.home).is_ok(),

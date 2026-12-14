@@ -20,21 +20,26 @@ Use `sh verify.sh --benchmark` for latency work. Include the machine, build mode
 
 | Concern | Files in `service/src/` |
 | --- | --- |
-| CLI, one-shot lifecycle, generation and cycle guards | `main.rs`, `store.rs`, `messages.rs` |
+| CLI, one-shot lifecycle, generation and cycle guards | `main.rs`, `listen.rs`, `store.rs`, `messages.rs` |
 | Kernel subscriptions and delivery slots | `events.rs`, `listener.rs`, `observer.rs`, `worker.rs` |
 | Boot, process identity and diagnostics | `recovery.rs`, `health.rs`, `process.rs` |
 | Manual browser return, native accessibility reads and notification loop | `handoff.rs`, `return_ui/` |
-| Public browser counters, pinned reads, transitions and recovery | `web_badge.rs`, `return_ui/badge.rs`, `observer.rs` |
-| Message selection and optional lifecycle | `sources.rs`, `mail.rs`, `mailset.rs`, `client.rs` |
+| Native and public browser counters, pinned reads, transitions and recovery | `web_badge.rs`, `return_ui/badge.rs`, `return_ui/window.rs`, `observer.rs` |
+| Message selection and optional lifecycle | `sources.rs`, `mail.rs`, `mailset.rs`, `whatsapp.rs`, `alerts.rs`, `client.rs` |
 | Isolated Mail helper | `bridge.rs`, `ipc.rs`, `mail_reader.rs` |
-| Journal and file sources | `journal.rs`, `turn.rs`, `usage.rs`, `artifact.rs` |
-| Client adapters | `dispatch.rs`, `codex.rs`, `codex_rpc.rs`, `agy.rs`, `hermes.rs` |
+| Journal and file sources | `journal.rs`, `turn.rs`, `usage.rs`, `agy_usage.rs`, `artifact.rs`, `arrival.rs` |
+| Client adapters | `dispatch.rs`, `codex.rs`, `codex_rpc.rs`, `agy.rs`, `hermes.rs`, `hermes/binding.rs` |
 | Single and grouped observations, read-only MCP, client configurations | `scope.rs`, `mcp.rs` |
 | Local skill selection, event guidance and reversible file exchange | `skills.rs`, `skill_routes.rs`, `skill_file.rs` |
+| Optional status projection, AppKit app and its installer | `dashboard.rs`, `../dashboard/`, `../packaging/dashboard.sh` |
 
 For a new source, define the identity, the initial cursor, the subscription and the catch-up rule. Subscribe before reading the current snapshot. Include tests for invalid binding, irrelevant data, a burst, rearm, cancellation and restart. For a destination, separate failures before handoff from uncertain outcomes after handoff. Require a receipt bound to the exact session. Never replay an ambiguous action automatically.
 
+For dashboard changes, build the current CLI and run `sh tests/dashboard.sh`. Check the native window at normal and minimum width in both appearances. Use synthetic records from `tests/DashboardTests.swift` for screenshots. A contributor's home directory, screen, notifications and case names must never appear in the repository. For live checks requiring an existing client session, follow the [opt-in test notes](docs/operations.md#reproducible-checks).
+
 ## Source release
+
+When updating the core `SKILL.md`, put the new SHA-256 of the reviewed file on the first line of `service/packaging/skill-revisions.txt`. Keep earlier published hashes below it so the opt-in upgrade can recognize unmodified installations. Verify that a changed user file and an altered release file are both refused. Record only hashes of public project revisions.
 
 Run these commands from `service/` in a clean, reviewed Git checkout on macOS. Use a recent Git with `ls-tree --format` and `archive --mtime`. Inspect the complete list in `packaging/source-files.txt`. Update it deliberately with each file addition or removal. Include the license and the versioned technical description. Do not copy a parent directory or its history to make a release.
 

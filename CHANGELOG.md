@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Let a person request a one-time recheck from the dashboard or CLI when there is no reliable automatic return event. A manual check-in cannot mark a browser watch as complete.
+- Document private, single-use file signals for workflows on another device. Test the local reader with synthetic cloud folder layouts.
+
+- Add a small optional macOS dashboard with active watches, a review queue, bounded local history and an opt-in menu bar icon. Keep names hidden initially. A confirmed stop preserves a newer cycle or a result that arrived during confirmation.
+- Add `listen` for a single foreground wait without installing a listener. Support one-time checks, cancellation with client cleanup and `arrival` for new stable files when a producer chooses the final name. Accept shell status via `emit --exit-code`.
+- Read a direct WhatsApp for Mac chat using metadata, including late row updates. Add `window-badge` for a visible native counter and `app-alert` for app-wide macOS hints. Document Telegram Lite, Instagram web, Outlook and Exchange separately from Beeper.
+- Add an opt-in empty-link rule for web inboxes. Test the zero-to-one transition in Safari and fix temporary window identification on hosts returning live window specifiers.
+- Support explicit Antigravity quota samples and a foreground producer triggered by completed turns. Separate listener readiness from the full delivery verdict in `doctor`.
+- Verify the profile, provider, model, workspace and billing evidence for a dedicated Hermes session. Keep current-turn waits independent of provider. Update reviewed skill guidance for chat, Mail, downloads and long jobs.
+- Offer an explicit `packaging/skill.sh CLIENT upgrade` for unmodified earlier core skills. Preserve edited personal instructions, independently managed files and links.
+
 - Add `web-badge` and `web-badge-check` for an increasing counter on a pinned browser page. Confirm changes using local Accessibility events, retain the last stable count across pauses and expose paused counters in `doctor`.
 
 - Add `beeper-requests` for a single account's synced message requests, including new chats. Inspect local queue IDs without registering a watch, or observe new arrivals with the existing delivery and rearm workflow. Only requests exposed by the bridge are visible.

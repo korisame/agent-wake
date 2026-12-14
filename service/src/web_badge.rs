@@ -13,6 +13,7 @@ pub enum Control {
     Button,
     Toggle,
     Tab,
+    Link,
 }
 impl Control {
     pub fn accepts(self, role: &str) -> bool {
@@ -20,6 +21,7 @@ impl Control {
             Self::Button => role == "AXButton",
             Self::Toggle => matches!(role, "AXCheckBox" | "AXToggleButton" | "AXSwitch"),
             Self::Tab => matches!(role, "AXRadioButton" | "AXTab"),
+            Self::Link => role == "AXLink",
         }
     }
 }
@@ -46,6 +48,10 @@ pub struct WebBadge {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_label: Option<String>,
+    /// Only for sites where a bare link AND the exact unnumbered title mean zero.
+    #[arg(long, requires = "title_label")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zero_on_bare_link: bool,
     /// Require one window at this origin and path, even in the background.
     #[arg(long)]
     pub unique_window: bool,
@@ -86,6 +92,10 @@ impl WebBadge {
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(
+            !self.zero_on_bare_link || (self.role == Control::Link && self.title_label.is_some()),
+            "use --zero-on-bare-link only with --role link and --title-label"
+        );
+        ensure!(
             (2..=i32::MAX as u32).contains(&self.pid),
             "invalid browser PID"
         );
@@ -108,13 +118,21 @@ impl WebBadge {
     pub fn value(&self, raw: &str) -> Option<u32> {
         let name = raw.trim();
         if label(name).as_ref() == Some(&self.label) {
-            return self.title_label.is_none().then_some(0);
+            return (self.title_label.is_none() || self.zero_on_bare_link).then_some(0);
         }
         let (head, tail) = name.rsplit_once(char::is_whitespace)?;
         if label(head).as_ref() != Some(&self.label) {
             return None;
         }
         decimal(tail)
+    }
+    pub fn confirms_empty_link(&self, title: &str) -> bool {
+        self.zero_on_bare_link
+            && self.role == Control::Link
+            && self
+                .title_label
+                .as_ref()
+                .is_some_and(|expected| label(title).as_ref() == Some(expected))
     }
     /// Reconstruct a rotating title around its only opening bracket. Never
     /// interpret a missing number as zero.
@@ -163,6 +181,63 @@ fn decimal(raw: &str) -> Option<u32> {
     raw.parse().ok()
 }
 
+/// The public title of one native app window. Never walk its children.
+#[derive(clap::Args, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowBadge {
+    /// PID of the running native app, verified by the caller.
+    #[arg(long)]
+    pub pid: u32,
+    /// Exact public title without the count, for example Telegram.
+    #[arg(long)]
+    pub label: String,
+}
+
+impl WindowBadge {
+    pub fn normalize(&mut self) -> Result<()> {
+        ensure!(
+            !self.label.contains(['(', ')', '[', ']', '【', '】']),
+            "omit the count from the public app title"
+        );
+        self.label = label(&self.label).context("use a short public app title")?;
+        self.validate()
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (2..=i32::MAX as u32).contains(&self.pid)
+                && self.label.len() == 64
+                && self
+                    .label
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "invalid app counter identity"
+        );
+        Ok(())
+    }
+    pub fn value(&self, raw: &str) -> Option<u32> {
+        if raw.len() > 224 {
+            return None;
+        }
+        let title = raw.trim();
+        if label(title).as_ref() == Some(&self.label) {
+            return Some(0);
+        }
+        for (left, right) in [('(', ')'), ('[', ']'), ('【', '】')] {
+            if let Some((head, count)) = title.strip_suffix(right).and_then(|t| t.rsplit_once(left))
+                && label(head).as_ref() == Some(&self.label)
+            {
+                return decimal(count);
+            }
+            if let Some((count, tail)) = title.strip_prefix(left).and_then(|t| t.split_once(right))
+                && label(tail).as_ref() == Some(&self.label)
+            {
+                return decimal(count);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reading {
@@ -192,6 +267,49 @@ impl Reading {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_public_app_title_with_an_exact_count() -> Result<()> {
+        let mut rule = WindowBadge {
+            pid: 52,
+            label: "Telegram".into(),
+        };
+        rule.normalize()?;
+        assert!(!serde_json::to_string(&rule)?.contains("Telegram"));
+        for (s, n) in [
+            ("Telegram", 0),
+            ("Telegram (3)", 3),
+            ("(8) Telegram", 8),
+            ("[19] Telegram", 19),
+            ("Telegram【5】", 5),
+        ] {
+            assert_eq!(rule.value(s), Some(n));
+        }
+        for s in [
+            "Telegram (1) (2)",
+            "Telegram (99+)",
+            "Telegram [4)",
+            "Telegram (01)",
+            "Telegram (5) - private",
+            "Other (5)",
+            "Telegram 2",
+            "Telegram (-1)",
+            "Telegram (1000000)",
+        ] {
+            assert_eq!(rule.value(s), None);
+        }
+        for s in ["Telegram (1)", "Account #123", "user@example.org"] {
+            assert!(
+                WindowBadge {
+                    pid: 52,
+                    label: s.into()
+                }
+                .normalize()
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
     fn example() -> WebBadge {
         WebBadge {
             pid: 42,
@@ -200,6 +318,7 @@ mod tests {
             label: "New items".into(),
             role: Control::Toggle,
             title_label: None,
+            zero_on_bare_link: false,
             unique_window: false,
         }
     }
@@ -213,6 +332,9 @@ mod tests {
         }
         assert!(rule.role.accepts("AXCheckBox"));
         assert!(!rule.role.accepts("AXTextField"));
+        assert!(Control::Link.accepts("AXLink"));
+        assert!(!Control::Link.accepts("AXTextField"));
+        assert!(!Control::Button.accepts("AXLink"));
         for (n, count) in [
             ("New items", 0),
             ("New items 0", 0),
@@ -255,6 +377,21 @@ mod tests {
             .normalize()
             .is_err()
         );
+    }
+    #[test]
+    fn bare_link_zero_needs_an_explicit_matching_public_title() -> Result<()> {
+        let mut rule = example();
+        rule.zero_on_bare_link = true;
+        rule.title_label = Some("Inbox".into());
+        assert!(rule.clone().normalize().is_err());
+        rule.role = Control::Link;
+        rule.normalize()?;
+        assert_eq!(rule.value("New items"), Some(0));
+        assert!(rule.confirms_empty_link("Inbox"));
+        assert!(!rule.confirms_empty_link("Loading"));
+        assert!(!rule.confirms_empty_link("Inbox (1)"));
+        assert_eq!(rule.title_value("(1) Inbox"), Some(1));
+        Ok(())
     }
     #[test]
     fn a_slow_title_sync_does_not_erase_the_baseline() -> Result<()> {

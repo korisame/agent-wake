@@ -7,14 +7,17 @@ macro_rules! output {
 }
 
 mod agy;
+mod agy_usage;
 mod artifact;
 mod bridge;
 mod client;
 mod codex;
 mod codex_rpc;
+mod dashboard;
 mod deadline;
 mod dispatch;
 mod health;
+mod listen;
 mod listener;
 mod messages;
 mod observer;
@@ -54,6 +57,35 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Wait once in this terminal. For signal, check-in and agy-usage use watch.
+    Listen(listen::Options),
+    /// Validate the existing Hermes profile and billing evidence without starting a turn.
+    HermesCheck {
+        #[arg(long)]
+        session: String,
+        #[command(flatten)]
+        hermes: hermes::Options,
+    },
+    /// Inspect the registration and retained delivery counts for one app, without opening it.
+    AlertCheck(agent_wake::alerts::Alert),
+    /// Foreground only. Query the signed-in agy CLI once and after each selected turn.
+    AgyFollow(agy_usage::Follow),
+    /// Read agy usage --json on stdin. List supported buckets or submit a generation-bound sample.
+    AgySample {
+        #[arg(requires = "generation")]
+        id: Option<String>,
+        #[arg(long, requires = "id")]
+        generation: Option<u32>,
+    },
+    /// Summarize local waits without opening any message source or agent.
+    Dashboard {
+        /// Include local case or check-in labels for current records only. Never saved in history.
+        #[arg(long)]
+        names: bool,
+        /// Manage the optional local archive. Does not change any watch.
+        #[arg(long, value_enum, conflicts_with = "names")]
+        history: Option<dashboard::Setting>,
+    },
     /// Inspect pending request chat IDs or wait in the foreground. No saved watch.
     BeeperRequests {
         #[arg(long)]
@@ -88,15 +120,17 @@ enum Action {
         /// Explicit Antigravity CLI model ID from agy models. Credit fallback is disabled.
         #[arg(long)]
         agy_model: Option<String>,
+        #[command(flatten)]
+        hermes: hermes::Options,
         #[arg(long)]
         until: Option<i64>,
         /// Last local numeric index row already processed.
         #[arg(long)]
         after: Option<i64>,
-        /// Deliver one distinct Beeper or Mail message per generation, even in a burst.
+        /// Deliver one distinct indexed message per generation, even in a burst.
         #[arg(long)]
         per_message: bool,
-        /// Cap deliveries. Use 1 for a single event or N for N distinct Beeper or Mail messages.
+        /// Cap deliveries. Use 1 for a single event or N for N distinct indexed messages.
         #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
         /// Private local case reference. Never sent to a model as part of the wake prompt.
@@ -107,6 +141,9 @@ enum Action {
     },
     /// Verify service registration, clients, state integrity and active readers.
     Doctor {
+        /// Check listener readiness separately. Keep old unhandled and failed counts in the report.
+        #[arg(long)]
+        service_only: bool,
         /// Allow a new listener to restore existing watches, using local notifications.
         #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=300))]
         wait: u64,
@@ -134,6 +171,18 @@ enum Action {
     },
     /// Read exact source reference and status by ID.
     Show { id: String },
+    /// Ask a single pending check-in to recheck its task. Gives no approval or result.
+    CheckIn {
+        id: String,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+        generation: u32,
+    },
+    /// Resolve an unchanged, matched arrival to a local path. Outputs private JSON.
+    ArrivalPath {
+        id: String,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+        generation: u32,
+    },
     /// Block for the signal, without querying the message source.
     Await {
         id: String,
@@ -187,6 +236,9 @@ enum Action {
         /// Producer-reported outcome. Check the original result before acting.
         #[arg(long, value_enum, requires = "generation")]
         ending: Option<agent_wake::turn::Ending>,
+        /// Report a shell exit status. Zero maps to completed, all other codes to failed.
+        #[arg(long, requires = "generation", conflicts_with_all = ["ending", "routine"])]
+        exit_code: Option<u8>,
         /// Record a routine outcome and continue a recurring direct signal without a client turn.
         #[arg(long, requires = "generation", conflicts_with = "ending")]
         routine: bool,
@@ -202,6 +254,9 @@ enum Action {
         id: String,
         #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
         generation: u32,
+        /// Refuse to discard a result or interrupt a dispatch, even in this generation.
+        #[arg(long)]
+        pending_only: bool,
     },
     /// Close a handled event and discard its source metadata.
     Finish {
@@ -221,7 +276,7 @@ enum Action {
     /// Save the local high-water mark before an authorized send.
     Mark {
         #[arg(value_enum)]
-        source: App,
+        source: Index,
     },
     /// Resolve an Apple Mail local message row to technical references.
     MailRef { row: i64 },
@@ -232,12 +287,18 @@ enum Action {
     #[command(hide = true)]
     HostEvents { id: String },
 }
+#[derive(ValueEnum, Clone, Copy)]
+enum Index {
+    Beeper,
+    Mail,
+    Whatsapp,
+}
 #[derive(Serialize, Deserialize, ValueEnum, Debug, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Target {
     Codex,
     Agy,
-    /// Dedicated Hermes oneshot with the ChatGPT subscription and no external tools.
+    /// Dedicated Hermes oneshot pinned to its provider and profile.
     Hermes,
     Wait,
 }
@@ -271,6 +332,8 @@ struct Job {
     target: Target,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agy_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hermes: Option<hermes::Binding>,
     cwd: PathBuf,
     source: Source,
     cursor: Cursor,
@@ -295,6 +358,34 @@ struct Job {
     runtime: recovery::Runtime,
 }
 impl Job {
+    fn can_check_in(&self) -> bool {
+        matches!(self.source, Source::CheckIn { .. })
+            && self.phase == Phase::Armed
+            && !self.emitted
+            && self.until.is_some_and(|end| end > now())
+    }
+
+    fn pending_only(&self) -> bool {
+        !self.emitted
+            && matches!(
+                self.phase,
+                Phase::Starting | Phase::Armed | Phase::Retrying | Phase::NeedsHost
+            )
+    }
+
+    fn mark_emitted(&mut self, ending: Option<agent_wake::turn::Ending>) -> Result<()> {
+        ensure!(self.phase.active(), "inactive watch");
+        self.emitted = true;
+        self.cursor.ending = ending;
+        self.changed = now();
+        if self.target == Target::Wait {
+            // A local event is the entire observation. Commit before replying
+            // to its producer even when the listener is temporarily stopped.
+            self.phase = Phase::Matched;
+            self.worker = 0;
+        }
+        Ok(())
+    }
     fn needs_original_page(&self) -> bool {
         matches!(self.source, Source::Handoff(_)) && !self.emitted
     }
@@ -316,6 +407,12 @@ impl Job {
         Ok(())
     }
     fn overlaps(&self, other: &Job) -> bool {
+        if let (Source::Arrival(a), Source::Arrival(b)) = (&self.source, &other.source) {
+            return a.same_selector(b);
+        }
+        if let (Source::AppAlert(a), Source::AppAlert(b)) = (&self.source, &other.source) {
+            return a.app == b.app;
+        }
         if let (Source::WebBadge(a), Source::WebBadge(b)) = (&self.source, &other.source) {
             return a.pid == b.pid
                 && a.label == b.label
@@ -330,6 +427,23 @@ impl Job {
             return a.pid == b.pid && self.cursor == other.cursor;
         }
         self.source == other.source
+    }
+    // A matching selector alone cannot prove this is the same subscription.
+    // Check only the immutable binding. A changing count, a newly registered
+    // app or a file still settling must not reset the original baseline.
+    fn same_instance(&self, requested: &Job) -> bool {
+        let (old, new) = (&self.cursor, &requested.cursor);
+        match self.source {
+            Source::Process { .. } | Source::Handoff(_) => old == new,
+            Source::Arrival(_) => old.binding == new.binding,
+            Source::AppAlert(_) => {
+                old.stamp == new.stamp && (old.binding == "0" || old.binding == new.binding)
+            }
+            Source::WindowBadge(_) | Source::WebBadge(_) => {
+                old.binding == new.binding && old.position == new.position && old.stamp == new.stamp
+            }
+            _ => true,
+        }
     }
     fn check_chain(&self, live: &[Job]) -> Result<()> {
         use agent_wake::turn::Harness;
@@ -375,12 +489,33 @@ impl Job {
     }
     fn check_identity(&self) -> Result<()> {
         uuid(&self.id)?;
+        if let Some(pin) = &self.hermes {
+            ensure!(
+                self.target == Target::Hermes,
+                "wrong target for Hermes binding"
+            );
+            pin.validate()?;
+        }
         self.validate_quiet()?;
+        if let Source::Arrival(rule) = &self.source {
+            rule.validate()?;
+        }
         if let Source::WebBadge(rule) = &self.source {
+            rule.validate()?;
+        }
+        if let Source::WindowBadge(rule) = &self.source {
             rule.validate()?;
         }
         if let Source::Handoff(rule) = &self.source {
             rule.validate()?;
+        }
+        if let Source::CheckIn { name } = &self.source {
+            ensure!(
+                sources::valid_check_in(name) && self.cursor.ending.is_none(),
+                "invalid check-in"
+            );
+        }
+        if matches!(self.source, Source::Handoff(_) | Source::CheckIn { .. }) {
             ensure!(
                 self.stop_after == Some(1)
                     && self.generation == 1
@@ -388,18 +523,20 @@ impl Job {
                     && self
                         .until
                         .is_some_and(|v| v > self.since && v.saturating_sub(self.since) <= 86_402),
-                "handoff needs a single bounded wait"
+                "manual step needs a single bounded wait"
             );
         }
         if let Some(limit) = self.stop_after {
             ensure!(limit >= self.generation, "invalid delivery limit");
             ensure!(
-                if self.source.app().is_some() {
+                if self.source.messages() {
                     self.delivery.is_some()
+                } else if matches!(self.source, Source::Arrival(_)) {
+                    true
                 } else {
                     limit == 1
                 },
-                "--stop-after above 1 requires beeper, beeper-requests, mail or mail-set"
+                "--stop-after above 1 requires arrival, whatsapp, beeper, beeper-requests, mail or mail-set"
             );
         }
         if let Some(q) = &self.delivery {
@@ -531,14 +668,14 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
         }
         phase = match outcome {
             Outcome::Finish => {
-                return s.remove(&j.id);
+                return s.retire(&j, dashboard::Action::Finished);
             }
             Outcome::Rearm if j.stop_after == Some(j.generation) => {
                 if j.cursor
                     .ending
                     .is_none_or(|v| v == agent_wake::turn::Ending::Completed)
                 {
-                    return s.remove(&j.id);
+                    return s.retire(&j, dashboard::Action::Finished);
                 }
                 Phase::Resumed
             }
@@ -593,6 +730,22 @@ fn main() -> Result<()> {
         return skills::run(&requested.canonicalize()?, options);
     }
     let home = requested.canonicalize()?;
+    if let Action::HermesCheck { session, hermes } = args.command {
+        return hermes.check(&home, &session);
+    }
+    if let Action::Listen(options) = args.command {
+        let code = listen::run(&home, options)?;
+        if code != 0 {
+            // All leases and file handles have been released by run.
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+    if let Action::AlertCheck(mut alert) = args.command {
+        alert.normalize()?;
+        output!("{}", alert.inspect(&home)?);
+        return Ok(());
+    }
     if let Action::BeeperRequests {
         account,
         after,
@@ -611,14 +764,22 @@ fn main() -> Result<()> {
     }
     let store = Store::new(home.clone())?;
     match args.command {
+        Action::AgyFollow(options) => return agy_usage::follow(&store, options),
+        Action::AgySample { id, generation } => return agy_usage::run(&store, id, generation),
+        Action::Dashboard { names, history } => return dashboard::run(&store, names, history),
         Action::Quiet(options) => return routine::edit(&store, options),
         Action::Skills(_)
+        | Action::HermesCheck { .. }
+        | Action::Listen(_)
+        | Action::AlertCheck(_)
         | Action::HandoffCheck(_)
         | Action::WebBadgeCheck(_)
         | Action::BeeperRequests { .. } => {
             unreachable!()
         }
-        Action::Doctor { wait } => return health::doctor(&store, Duration::from_secs(wait)),
+        Action::Doctor { wait, service_only } => {
+            return health::doctor(&store, Duration::from_secs(wait), service_only);
+        }
         Action::Mcp {
             id,
             generation,
@@ -689,7 +850,17 @@ fn main() -> Result<()> {
         Action::Serve => return listener::serve(store),
         Action::HostEvents { id } => return observer::host_events(store, uuid(&id)?),
         Action::Mailboxes => client::mailboxes(&home)?,
+        Action::Mark {
+            source: Index::Whatsapp,
+        } => {
+            output!("{}", agent_wake::whatsapp::mark(&home)?);
+        }
         Action::Mark { source } => {
+            let source = match source {
+                Index::Beeper => App::Beeper,
+                Index::Mail => App::Mail,
+                Index::Whatsapp => unreachable!(),
+            };
             let _lease = source.acquire(&home)?;
             let db = sources::read_db(&source.db(&home))?;
             output!("{}", sources::mark(&db, source)?);
@@ -699,6 +870,7 @@ fn main() -> Result<()> {
             target,
             session,
             agy_model,
+            hermes,
             until,
             after,
             per_message,
@@ -707,16 +879,16 @@ fn main() -> Result<()> {
             mut source,
         } => {
             source.normalize()?;
-            let handoff = matches!(source, Source::Handoff(_));
-            let automatic_window = handoff && until.is_none();
-            let (stop_after, until) = if handoff {
+            let manual = matches!(source, Source::Handoff(_) | Source::CheckIn { .. });
+            let automatic_window = manual && until.is_none();
+            let (stop_after, until) = if manual {
                 ensure!(
                     stop_after.is_none_or(|v| v == 1) && !per_message,
-                    "handoff is one-shot"
+                    "manual step is one-shot"
                 );
                 ensure!(
                     until.is_none_or(|v| v <= now() + 86400),
-                    "use a handoff window no longer than one day"
+                    "use a manual step window no longer than one day"
                 );
                 (Some(1), Some(until.unwrap_or_else(|| now() + 1800)))
             } else {
@@ -742,16 +914,19 @@ fn main() -> Result<()> {
                 "deadline must be in the future"
             );
             ensure!(
-                after.is_none() || source.app().is_some(),
+                after.is_none() || source.messages(),
                 "--after requires a message index"
             );
-            let per_message = per_message || (stop_after.is_some() && source.app().is_some());
+            let per_message = per_message || (stop_after.is_some() && source.messages());
+            let cwd = std::env::current_dir()?;
+            let hermes = hermes.bind(&home, &cwd, &session, target)?;
             let mut job = Job {
                 id: Uuid::new_v4().to_string(),
                 session,
                 target,
                 agy_model,
-                cwd: std::env::current_dir()?,
+                hermes,
+                cwd,
                 source,
                 cursor: Cursor::default(),
                 delivery: per_message.then(messages::Queue::default),
@@ -776,32 +951,18 @@ fn main() -> Result<()> {
             job.check_identity()?;
             dispatch::validate(&home, &job)?;
             let _lease = job.source.app().map(|a| a.acquire(&home)).transpose()?;
-            job.cursor = job.source.snapshot(&home, after)?;
-            if let Some(requests) = &mut job.cursor.requests {
-                requests.messages_only = job.delivery.is_some();
-            }
-            if let Source::Handoff(rule) = &job.source {
-                return_ui::preflight(rule, &mut job.cursor)?;
-            }
-            if let Source::WebBadge(rule) = &job.source {
-                return_ui::badge::preflight(rule, &mut job.cursor)?;
-            }
-            // Use one identity when Beeper exposes both a numeric chat and a Matrix room.
-            if let Source::Beeper { chat, .. } = &mut job.source {
-                chat.clone_from(&job.cursor.binding);
-            }
+            job.cursor = listen::bind(&mut job.source, &home, after, job.delivery.is_some())?;
             {
                 let _guard = store.lock("state.lock")?;
                 store.repair()?;
                 let live = store.jobs(true)?;
                 job.check_chain(&live)?;
                 if let Some(old) = live.iter().find(|j| j.overlaps(&job)) {
-                    if matches!(old.source, Source::Process { .. } | Source::Handoff(_)) {
-                        ensure!(
-                            old.cursor == job.cursor,
-                            "previous process instance still pending"
-                        );
-                    }
+                    ensure!(
+                        old.same_instance(&job),
+                        "source instance changed, review pending watch {}",
+                        old.id
+                    );
                     ensure!(
                         old.source == job.source
                             && old.session == job.session
@@ -809,6 +970,7 @@ fn main() -> Result<()> {
                             && old.delivery.is_some() == per_message
                             && old.stop_after == stop_after
                             && old.agy_model == job.agy_model
+                            && old.hermes == job.hermes
                             && (old.until == until
                                 || automatic_window && old.until.is_some_and(|v| v > now()))
                             && old.case == job.case,
@@ -847,6 +1009,29 @@ fn main() -> Result<()> {
                 "{}",
                 serde_json::json!({"id":id,"generation":generation,"ok":true,"state":"ready"})
             );
+        }
+        Action::ArrivalPath { id, generation } => {
+            let job = {
+                let _guard = store.lock("state.lock")?;
+                store.get(&id)?
+            };
+            job.check_generation(Some(generation))?;
+            let Source::Arrival(rule) = &job.source else {
+                bail!("expected an arrival watch")
+            };
+            ensure!(
+                job.emitted
+                    && matches!(
+                        job.phase,
+                        Phase::Matched | Phase::Queued | Phase::Resumed | Phase::Dispatching
+                    ),
+                "no confirmed arrival"
+            );
+            // Directory reads never hold the shared lock.
+            let path = rule.resolve(&job.cursor)?;
+            let _guard = store.lock("state.lock")?;
+            ensure!(store.get(&id)? == job, "result changed during lookup");
+            output!("{}", serde_json::json!({"path":path}));
         }
         Action::Show { id } => {
             let _guard = store.lock("state.lock")?;
@@ -901,7 +1086,7 @@ fn main() -> Result<()> {
                             .is_none_or(|end| end == agent_wake::turn::Ending::Completed),
                     "unconfirmed result retained for review"
                 );
-                store.remove(&id)?;
+                store.retire(&j, dashboard::Action::Finished)?;
                 let mut out = receipt(&j);
                 out["finished"] = true.into();
                 output!("{}", out);
@@ -913,12 +1098,42 @@ fn main() -> Result<()> {
                 "no confirmed match"
             );
         }
+        Action::CheckIn { id, generation } => {
+            let _guard = store.lock("state.lock")?;
+            let mut job = store.get(&id)?;
+            job.check_generation(Some(generation))?;
+            ensure!(
+                matches!(job.source, Source::CheckIn { .. }),
+                "only a dedicated check-in can receive a manual return"
+            );
+            // A stale confirmation can neither trigger a different source
+            // nor mark a task successful. A duplicate has no side effects.
+            let recorded = !job.emitted;
+            if recorded {
+                ensure!(job.can_check_in(), "check-in no longer waiting");
+                job.mark_emitted(None)?;
+                store.save(&job)?;
+            }
+            output!(
+                "{}",
+                serde_json::json!({"id":job.id,"generation":generation,"recorded":recorded})
+            );
+        }
         Action::Emit {
             id,
             generation,
             ending,
+            exit_code,
             routine,
         } => {
+            // No command line or raw status is recorded. A shell status alone
+            // cannot distinguish a signal from an explicit nonzero exit.
+            let ending = ending.or_else(|| {
+                exit_code.map(|code| match code {
+                    0 => agent_wake::turn::Ending::Completed,
+                    _ => agent_wake::turn::Ending::Failed,
+                })
+            });
             let _guard = store.lock("state.lock")?;
             let mut j = store.get(&id)?;
             j.check_generation(generation)?;
@@ -934,27 +1149,33 @@ fn main() -> Result<()> {
             } else if j.emitted {
                 ensure!(j.cursor.ending == ending, "conflicting signal outcome");
             } else {
-                ensure!(j.phase.active(), "inactive watch");
-                j.emitted = true;
-                j.cursor.ending = ending;
-                j.changed = now();
-                if j.target == Target::Wait {
-                    // This local signal is itself the entire observation.
-                    // Commit the result before returning to the producer,
-                    // even if the listener is temporarily stopped.
-                    j.phase = Phase::Matched;
-                    j.worker = 0;
-                }
+                j.mark_emitted(ending)?;
                 store.save(&j)?;
             }
             summary(&j)?;
         }
-        Action::Stop { id, generation } => {
+        Action::Stop {
+            id,
+            generation,
+            pending_only,
+        } => {
             let _guard = store.lock("state.lock")?;
             uuid(&id)?;
             let state =
                 if store.path(&id, true).try_exists()? || store.path(&id, false).try_exists()? {
-                    store.close(&id, Some(generation))?;
+                    if pending_only {
+                        // An event can arrive while the user reads a confirmation
+                        // sheet. Recheck both conditions under the commit lock.
+                        let job = store.get(&id)?;
+                        job.check_generation(Some(generation))?;
+                        ensure!(
+                            job.pending_only(),
+                            "watch has a result or delivery in progress"
+                        );
+                        store.retire(&job, dashboard::Action::Stopped)?;
+                    } else {
+                        store.close(&id, Some(generation), dashboard::Action::Stopped)?;
+                    }
                     "stopped"
                 } else {
                     "absent"
@@ -964,9 +1185,14 @@ fn main() -> Result<()> {
                 serde_json::json!({"id":id,"generation":generation,"state":state})
             );
         }
-        Action::Cancel { id, generation } | Action::Finish { id, generation } => {
+        Action::Cancel { id, generation } => {
             let _guard = store.lock("state.lock")?;
-            store.close(&id, generation)?;
+            store.close(&id, generation, dashboard::Action::Stopped)?;
+            output!("removed {id}");
+        }
+        Action::Finish { id, generation } => {
+            let _guard = store.lock("state.lock")?;
+            store.close(&id, generation, dashboard::Action::Finished)?;
             output!("removed {id}");
         }
         Action::Rearm {

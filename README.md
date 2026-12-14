@@ -4,27 +4,41 @@
 
 Your agent needs you to sign in. You do it in the original tab. When the expected button appears, the agent can pick up the task without another message from you. The same tool can wait for a reply, a verified download, a finished build or another agent's last turn.
 
-Agent Wake is a Rust CLI for macOS. A per-user LaunchAgent listens for local events. A match can unblock a waiting command, return through MCP or resume a supported session. Ordinary listening needs no model calls, inbound network port or hosted service.
+Agent Wake is a Rust CLI for macOS. Wait once in a terminal or install the per-user listener for durable waits. A match can unblock a command, return through MCP or resume a supported session. Ordinary listening needs no model calls, inbound network port or hosted service.
 
 **macOS** · **Rust 1.90+** · [Source releases](https://github.com/korisame/agent-wake/releases) · [Commercial use and patent terms](#license) · [Support the author on Ko-fi](https://ko-fi.com/shaungori)
 
-[Quick start](#quick-start) · [Link your skills](docs/skill-links.md) · [Wait for several events](docs/recipes.md#wait-for-several-events) · [Examples](docs/recipes.md) · [Clients and MCP](docs/clients.md) · [Recovery](docs/operations.md) · [Security](SECURITY.md) · [Guida in italiano](service/README.md)
+[Quick start](#quick-start) · [Dashboard](#optional-dashboard) · [Chat and email](docs/inboxes.md) · [Examples](docs/recipes.md) · [Link skills](docs/skill-links.md) · [Clients and MCP](docs/clients.md) · [Recovery](docs/operations.md) · [Security](SECURITY.md) · [Guida in italiano](service/README.md)
 
 ## Quick start
 
 Use a regular macOS login with Xcode Command Line Tools and Rust 1.90 or later with rustfmt and Clippy. The first build fetches the locked crates. SQLite is bundled. No agent, mailbox or messaging account is needed for the demo. On Macs without `/usr/bin/timeout`, run `brew install coreutils` first. The service supports the standard Homebrew locations on Apple silicon and Intel.
 
-Clone the repository or open the extracted source archive. Skip these two lines if you already have the source.
+These instructions use the current `main` branch. For a [source release](https://github.com/korisame/agent-wake/releases), follow the README in that archive. Earlier versions have fewer commands. Skip these two lines if you already have the source.
 
 ```sh
 git clone https://github.com/korisame/agent-wake.git
 cd agent-wake
 ```
 
-Review the installer before running it. The verification step tests a disposable installation. The install step adds a per-user listener and CLI. Mail and browser permissions are optional and separate.
+### Try it without installing
+
+Build the CLI and check that the lockfile stays nonempty and unchanged for 250 milliseconds. This example runs offline after the first build. It leaves no watch or background process.
 
 ```sh
 cd service
+cargo build --release --locked
+aw="${CARGO_TARGET_DIR:-target}/release/agent-wake"
+"$aw" listen --timeout 10 artifact Cargo.lock --existing --quiet-ms 250
+```
+
+Look for `"state":"matched"`. For a real download, start `"$aw" listen --timeout 900 arrival "$HOME/Downloads" --extension pdf --prefix "Invoice-"` **before** requesting the file. Only a new matching file can trigger it. [Foreground waits and file safeguards](docs/recipes.md#wait-in-a-terminal).
+
+### Install for waits that outlive a command
+
+Stay in `service/`. Review the installer, then test a disposable installation and add the per-user listener. Mail and browser permissions are optional and separate.
+
+```sh
 sh verify.sh
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -49,22 +63,44 @@ Run this one-shot exercise in the same shell. The producer and consumer can be s
 
 Look for `"state":"matched"`, `"ending":"completed"` and a final `removed` line. By default `await` leaves the result available for inspection. The caller decides when to close or rearm the watch.
 
+## Optional dashboard
+
+See what is listening, what needs attention and what finished. Search by source or destination, inspect a deadline, copy a watch ID or stop a pending wait. Keep the app in the menu bar if you like. Closing it leaves the listener running.
+
+![Agent Wake on macOS showing eight sample watches, with a Mail access issue at the top](docs/dashboard.png)
+
+*Sample data with local names visible. Names are hidden by default.*
+
+On macOS 14 or later, after installing the current CLI, run these commands from `service/`.
+
+```sh
+sh packaging/dashboard.sh install
+open "$HOME/Applications/Agent Wake.app"
+```
+
+Installing the app enables a local history of up to 100 closures and rearms. Pause or clear it independently. The app reads a small status summary, without opening conversations, inboxes or model sessions. [Privacy, controls and removal](docs/dashboard.md).
+
 ## Pick an event
 
 | What you need | Source | Useful behavior |
 | --- | --- | --- |
-| A build, export or background task ends | `signal` | Record a typed outcome after saving the real result. |
+| A build, export or background task ends | [`signal`](docs/recipes.md#the-common-sequence) | Report a shell exit status or a typed outcome after saving the real result. |
 | A final path appears or changes | `file`, `artifact` | Detect replacement or wait for a stable, non-empty file with optional size and SHA-256 checks. |
+| An export has a new filename every time | [`arrival`](docs/recipes.md#an-unknown-filename) | Wait for a new, stable file in one folder by extension and optional prefix. |
 | An already running program exits | `process` | Bind to a process instance, including its start time. |
-| A person replies | `beeper` | Filter by account, room and optional sender. Supports networks synced by Beeper Desktop. |
+| A person replies in WhatsApp for Mac | [`whatsapp`](docs/inboxes.md#whatsapp-for-mac) | Bind one existing direct chat by international number. Ignore outgoing copies. |
+| Telegram, Instagram or another inbox changes | [`window-badge`, `web-badge`](docs/inboxes.md) | Observe a stable increase in a native window title or web inbox counter. Verify the conversation on wake. |
+| A Mac app posts an alert | [`app-alert`](docs/inboxes.md#macos-notifications) | An app-wide hint for supported local notification indexes. It cannot identify a sender. |
+| A phone, Outlook cloud flow or remote export signals completion | [`artifact` with a one-time file](docs/markers.md) | Check a private synced marker, then confirm the original event. No mailbox access from Agent Wake. |
+| A synced conversation receives a reply | `beeper` | Filter by account, room and optional sender on a network connected to Beeper Desktop. |
 | A message request arrives | [`beeper-requests`](docs/recipes.md#synced-message-requests) | Observe new requests on one account, including previously unknown rooms. Coverage depends on the bridge. |
 | Someone completes a manual step | [`handoff`](docs/handoff.md) | Observe a new public control in the original browser tab. Leave login, CAPTCHA and email confirmation to the person. |
-| A web inbox updates | [`web-badge`](docs/web-badge.md) | Observe a stable increase in one visible counter. Check the actual conversations on wake. |
-| An email arrives | `mail`, `mail-set` | Bind one account and handle physical folders and late Gmail labels. |
+| There is no reliable return event | [`check-in`](docs/dashboard.md#ask-the-task-to-check-again) | Request a recheck from the dashboard without typing a message. The task still verifies the outcome. |
+| An email arrives, including Exchange | [`mail`, `mail-set`](docs/inboxes.md#outlook-and-exchange) | Use one account synced with Apple Mail. Handle physical folders and late Gmail labels. Outlook-only options have different limits. |
 | A local agent finishes its turn | `turn` | Observe a final record from a supported client without storing its reply text. |
-| A Codex usage window reaches a threshold | `codex-usage` | Observe new usage samples in one thread. The adapter has no redemption action. |
+| A usage window reaches a threshold | [`codex-usage`, `agy-usage`](docs/recipes.md#usage-thresholds) | Use Codex thread samples or Antigravity CLI quota data. These sources never redeem a reset. |
 
-Choose `--per-message` for a separate generation per distinct message. The default groups a burst. Use `--until` to set a hard deadline in Unix seconds. A timeout on `await` or MCP leaves the watch intact.
+For indexed messages, choose `--per-message` for a separate generation per distinct message. The default groups a burst. Counters and alerts can combine or miss arrivals. Use `--until` to set a hard deadline in Unix seconds. A timeout on `await` or MCP leaves the watch intact.
 
 ## Let someone sign in and continue
 
@@ -77,7 +113,7 @@ This optional source uses macOS Accessibility. It needs an identifiable browser 
 Every watch listens once per generation. A saved result is available for review without keeping the source open.
 
 - For a **download**, use `--stop-after 1 artifact "$path" --sha256 "$digest"` with a trusted digest. A stable but incorrect copy will not trigger delivery.
-- For a **counter**, set `--stop-after 10` before `beeper`, `mail` or `mail-set`. Handle one distinct message per generation. A rearm after the tenth delivery closes the watch.
+- For a **counter**, set `--stop-after 10` before `whatsapp`, `beeper`, `mail` or `mail-set`. Handle one distinct message per generation. A rearm after the tenth delivery closes the watch.
 - To **stop manually**, run `agent-wake stop "$id" --generation "$gen"`. A stale command cannot close a newer generation. Repeating a successful stop reports `absent`.
 - For **one local consumer**, add `--finish` to `await "$id" --generation "$gen"` when the event itself completes the job. Keep the default read-only behavior for shared results.
 
@@ -99,13 +135,15 @@ For a recurring Mail watch, [review a sender and subject once](docs/quiet.md). W
 | --- | --- | --- |
 | Codex | CLI or scoped MCP | `--target codex` uses a tool result or a queued skill selection |
 | Antigravity CLI | CLI or scoped MCP | `--target agy` uses a two-word trigger and a private receipt file |
-| Hermes | CLI or scoped MCP | `--target hermes` uses a dedicated local text session on the included ChatGPT plan |
+| Hermes | CLI or scoped MCP with your chosen provider | [`--target hermes`](docs/clients.md#direct-hermes-delivery) resumes a compatible, verified local oneshot session with its own profile, provider and model |
 | Claude Code | CLI or scoped MCP | Use an active caller. Direct background dispatch is unavailable |
 | Shell, service or another MCP client | `--target wait` with `await` or `mcp` | A caller can retrieve a durable result after reconnecting |
 
 For an agent, review [the skill](SKILL.md) and run `sh packaging/skill.sh codex install` from `service/`. Substitute `agy`, `claude` or `hermes` as appropriate. For an already running turn, [generate a client-specific MCP configuration](docs/clients.md#one-tool-for-one-generation). No default client or account is changed.
 
 ## Teach existing skills when to wait
+
+Already using an earlier version? [Upgrade a known, unmodified skill](docs/skill-links.md#upgrade-an-earlier-installation) or merge any local customizations first.
 
 After `sh verify.sh`, preview your personal skill folders locally. A release engineer can wait for a build, a support agent can pick up a reply, and a case worker can recheck an identity review after a trusted notification.
 
@@ -130,7 +168,7 @@ The service stores filters, local identifiers and cursors under `~/Library/Appli
 - [Compatibility and live checks](docs/clients.md) distinguish real sessions from parser tests. Adapters using private local indexes can change with client updates.
 - [Operations](docs/operations.md) covers upgrades, health, optional Mail access, recovery, removal and stress tests.
 - [Change log](CHANGELOG.md) covers recent versions. [Contributing](CONTRIBUTING.md) explains local checks and [how to build a source archive and dependency inventory](CONTRIBUTING.md#source-release).
-- Run `sh install.sh uninstall` from `service/` with no pending work. Private data is retained. The skill and optional Mail Reader have their own removal commands.
+- Remove the [optional dashboard](docs/dashboard.md) first. Run `sh install.sh uninstall` from `service/` with no pending work. Private data is retained. The skill and optional Mail Reader have their own removal commands.
 
 ## License
 

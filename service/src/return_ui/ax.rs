@@ -74,7 +74,7 @@ impl Element {
         ensure!(authorized(), "Accessibility unavailable in this host");
         // SAFETY: a valid pid_t and the Create rule. This does not launch the application.
         let p = unsafe { AXUIElementCreateApplication(i32::try_from(pid)?) };
-        ensure!(!p.is_null(), "browser unavailable");
+        ensure!(!p.is_null(), "application unavailable");
         // SAFETY: non-null AXUIElement from the Create call above.
         Ok(Self(unsafe { CFType::wrap_under_create_rule(p) }))
     }
@@ -143,6 +143,12 @@ impl Element {
     pub fn windows(&self) -> Result<Vec<Self>> {
         self.list("AXWindows", 32)
     }
+    pub fn window_count(&self, rule: &agent_wake::web_badge::WindowBadge) -> Option<u32> {
+        if self.role().as_deref() != Some("AXWindow") {
+            return None;
+        }
+        rule.value(&self.text("AXTitle")?)
+    }
     pub fn children(&self) -> Result<Vec<Self>> {
         self.list("AXChildren", 1024)
     }
@@ -191,24 +197,27 @@ impl Element {
             .as_deref()
             == Some(expected)
     }
+    fn counter_label(&self) -> Option<String> {
+        self.text("AXTitle")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.text("AXDescription"))
+    }
+    pub fn confirms_empty_link(&self, rule: &agent_wake::web_badge::WebBadge) -> bool {
+        self.role().as_deref() == Some("AXWebArea")
+            && self
+                .counter_label()
+                .is_some_and(|title| rule.confirms_empty_link(&title))
+    }
     pub fn badge_count(&self, rule: &agent_wake::web_badge::WebBadge) -> Option<u32> {
         let role = self.role()?;
         if role == "AXWebArea" {
             rule.title_label.as_ref()?;
-            let title = self
-                .text("AXTitle")
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| self.text("AXDescription"))?;
-            return rule.title_value(&title);
+            return rule.title_value(&self.counter_label()?);
         }
         if !rule.role.accepts(&role) {
             return None;
         }
-        let name = self
-            .text("AXTitle")
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.text("AXDescription"))?;
-        rule.value(&name)
+        rule.value(&self.counter_label()?)
     }
     pub fn public_label(&self, role: &str) -> Option<(Role, String, Option<bool>)> {
         let kind = match role {

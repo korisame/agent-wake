@@ -6,6 +6,7 @@ fn job() -> Job {
         session: Uuid::new_v4().to_string(),
         target: Target::Codex,
         agy_model: None,
+        hermes: None,
         cwd: "/private/never-sent".into(),
         source: Source::Signal {
             name: "secret-marker".into(),
@@ -85,6 +86,7 @@ fn rejects_direct_and_indirect_agent_loops() {
         j.source = Source::Turn(Turn {
             harness: Harness::Codex,
             from_session: from.to_owned(),
+            from_profile: None,
             transcript: None,
         });
         j

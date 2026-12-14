@@ -105,6 +105,14 @@ impl Events {
     pub fn process(&self, pid: usize) -> Result<()> {
         self.register(pid, libc::EVFILT_PROC, libc::NOTE_EXIT)
     }
+    /// Pair with an installed signal handler. This also covers a signal
+    /// delivered after a cancellation check but before the blocking wait.
+    pub fn cancellation(&self, signal: i32) -> Result<()> {
+        if !matches!(signal, libc::SIGINT | libc::SIGTERM | libc::SIGHUP) {
+            bail!("invalid cancellation signal");
+        }
+        self.register(signal as usize, libc::EVFILT_SIGNAL, 0)
+    }
     pub fn wait(&self, limit: Duration) -> Result<bool> {
         let t = libc::timespec {
             tv_sec: limit.as_secs().min(i64::MAX as u64) as _,

@@ -1,0 +1,89 @@
+# Agent Wake dashboard
+
+A small AppKit window for macOS 14 or later. Use it to see what is waiting, check a delivery or stop one pending watch. The menu bar icon is optional. The app uses the same local state as the CLI.
+
+![Example of the light dashboard with eight synthetic watches and local names enabled](dashboard.png)
+
+## Install or update
+
+Install the CLI from the same checkout first. For an existing service follow the [upgrade procedure](operations.md#upgrade-and-remove). From `service/` run the following as the current user.
+
+```sh
+sh packaging/dashboard.sh install
+open "$HOME/Applications/Agent Wake.app"
+```
+
+The installer builds the app using the local Swift compiler and signs it locally. It verifies the contents of the installed bundle before replacing anything. An unmanaged application, a modified file or a symbolic link stops installation. Quit the dashboard before updating it. The listener can keep working during a dashboard-only update.
+
+Installing the app enables a bounded local archive on the first install. An existing pause is respected. No login item, network endpoint, model connection or message permission is added.
+
+## Read the window
+
+| Section | What it shows |
+| --- | --- |
+| Active | Registered watches, including ones waiting for permission, retrying or being delivered. The listening count includes only armed watches. |
+| Needs review | Readers needing attention, uncertain or failed outcomes, overdue work and unconfirmed deliveries. A queued result can still be waiting for its client. |
+| History | Outstanding local results plus a short record of closed, stopped and rearmed generations, when recorded. |
+
+Select a source on the left. Click a row to see its route, cycle, timestamps, deadline and relevant next step. **Copy ID** puts the full watch ID on the system clipboard. Treat it as private. The same watch may appear in more than one section. A process can be idle when no pending work remains.
+
+Use ⌘1, ⌘2 or ⌘3 to change sections, ⌘F to search and ⌘R to refresh. App changes refresh the view from local filesystem events. An in-memory timer updates a deadline or a review threshold only when it is due. The dashboard never polls an inbox or invokes a model.
+
+Enable **Menu bar icon** to keep a small status item after closing the window. Its menu shows counts and lets you reopen a section. Turn the switch off to return to window-only use. Closing the last window then exits the app. ⌘Q always quits the dashboard. Neither action stops any watch.
+
+### Ask the task to check again
+
+If a person is working in another app or on a phone and there is no reliable return event, register a separate, one-time check-in. Prefer [automatic return](handoff.md) when the page has a reliable public control. Choose exactly one route.
+
+```sh
+agent-wake watch --target wait check-in device-setup
+```
+
+Save the ID and generation. For a waiting terminal use `agent-wake await "$id" --generation "$gen" --timeout 1800`. For a supported agent use the [original session as the target](clients.md) at registration instead. Tell the person the short ID and what to do. The label is local. Use at most 64 ASCII letters, digits, hyphens or underscores, starting with a letter or digit.
+
+After the manual step, open the matching **Your turn** row, choose **Request a recheck…**, verify the ID and destination, then confirm. Cancel is the default. The same user can also submit the signal in Terminal.
+
+```sh
+agent-wake check-in "$id" --generation "$gen"
+```
+
+The original task can now check the real account and outcome. Finish the watch after verification. A check-in never grants permission, completes a browser challenge, or proves that a person was present. Other programs running as this user can also submit it. A direct agent target may start a model turn under that client's billing policy.
+
+Check-ins expire after 30 minutes by default. Set `--until` before `check-in` for a shorter or longer wait, up to one day. Only this specific source accepts a manual signal. A duplicate click cannot send a second event. A stopped or expired watch cannot be reopened with an old ID.
+
+### Stop one watch
+
+Open a pending row, choose **Stop…**, check the source, short ID and cycle, then confirm. Cancel is the default. The command checks the same generation under the state lock and refuses an event that has already matched or entered delivery. A stale window cannot silently cancel a later cycle. The dashboard refreshes after the request.
+
+```sh
+agent-wake stop "$id" --generation "$gen" --pending-only
+```
+
+Stopping monitoring leaves the underlying process, download and conversations alone. For a delivered result, verify the source and [finish or rearm it from its original context](recipes.md#stopping-at-the-goal). The dashboard cannot resend or acknowledge a delivery.
+
+## Privacy and retention
+
+Names start hidden. The eye button reveals local case or check-in labels for current records when present. Hiding them clears the search field. The menu bar never lists names. An archived event has no label, address, phone number, conversation text, file path, model prompt or raw error. It can contain the watch ID, generation, source and target categories, outcome, filtered count and timestamps. Those details can still reveal patterns of activity.
+
+The dashboard invokes the installed CLI to obtain a small status projection. You can inspect the same data from a terminal.
+
+```sh
+agent-wake dashboard
+agent-wake dashboard --names
+```
+
+The optional archive is `~/Library/Application Support/Agent Wake/dashboard-history.json`. At most 100 closures and rearms are retained, newest first. It cannot reconstruct events removed before recording began. An unavailable archive never prevents a watch from completing. The regular results directory has its own [state and retention rules](operations.md#states).
+
+Use the **…** menu to pause recording, resume it or clear saved entries. The equivalent CLI commands work even if the dashboard is closed.
+
+```sh
+agent-wake dashboard --history pause
+agent-wake dashboard --history enable
+agent-wake dashboard --history clear
+```
+
+Pausing keeps earlier entries. Clearing erases the archive and leaves the recording setting unchanged. Current watches and outstanding results remain available. Foreground `listen` calls create no saved entry and do not appear here.
+
+## Remove
+
+Quit the dashboard. From `service/` run `sh packaging/dashboard.sh uninstall` before removing the main CLI. This removes the managed app and pauses recording when the CLI is available. The private archive and preferences remain. Use the clear command above if you also intend to erase the saved archive. The optional Mail Reader is a separate app with separate consent.

@@ -120,6 +120,12 @@ fn route_real_outcomes_and_respect_negative_intent() -> Result<()> {
             "chat",
         ),
         ("inbox", "Manage Apple Mail and send replies", "mail"),
+        ("desktop", "Watch for incoming messages in Telegram", "chat"),
+        (
+            "exchange",
+            "Monitor an Outlook folder for new replies",
+            "mail",
+        ),
         (
             "partners",
             "Wait for replies over email and Beeper",
@@ -153,6 +159,13 @@ fn route_real_outcomes_and_respect_negative_intent() -> Result<()> {
         }
         if slug == "operazioni" {
             assert!(i["instruction"].as_str().unwrap().contains("attesa"))
+        }
+        if slug == "desktop" {
+            let s = i["instruction"].as_str().unwrap();
+            assert!(s.contains("Telegram") && s.contains("app-alert"));
+        }
+        if slug == "exchange" {
+            assert!(i["instruction"].as_str().unwrap().contains("Exchange"));
         }
     }
     for (s, d) in [
@@ -189,16 +202,16 @@ fn route_real_outcomes_and_respect_negative_intent() -> Result<()> {
         "Consult the agent-wake skill for new email replies",
     )?;
     let a = ok(h, &["codex", "plan"])?;
-    assert_eq!(a["summary"]["ready"], 9);
+    assert_eq!(a["summary"]["ready"], 11);
     assert_eq!(a["summary"]["existing"], 1);
     assert_eq!(a["modified"], 0);
     assert!(!h.join("Library").exists());
     fail(h, &["codex", "check"])?;
     let applied = ok(h, &["codex", "apply"])?;
-    assert_eq!(applied["modified"], 9);
-    assert_eq!(ok(h, &["codex", "check"])?["summary"]["linked"], 9);
+    assert_eq!(applied["modified"], 11);
+    assert_eq!(ok(h, &["codex", "check"])?["summary"]["linked"], 11);
     assert_eq!(ok(h, &["codex", "apply"])?["modified"], 0);
-    assert_eq!(ok(h, &["codex", "remove"])?["modified"], 9);
+    assert_eq!(ok(h, &["codex", "remove"])?["modified"], 11);
     assert_eq!(ok(h, &["codex", "remove"])?["modified"], 0);
     assert!(!h.join("Library").exists());
     Ok(())

@@ -88,6 +88,58 @@ fn foreground_catches_a_delayed_flag_without_a_saved_watch() -> Result<()> {
 // listener and all source reads use the temporary directory above.
 #[test]
 #[ignore = "requires exactly one running Beeper Desktop process on macOS"]
+fn interrupted_foreground_reader_releases_its_own_lifecycle_hook() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        io::{BufRead, BufReader},
+        os::unix::fs::PermissionsExt,
+        process::Stdio,
+    };
+    let d = tempfile::tempdir()?;
+    let h = d.path().canonicalize()?;
+    let _db = index(&h)?;
+    let folder = h.join("Library/Application Support/Agent Wake");
+    fs::create_dir_all(&folder)?;
+    // Exercise the existing Python lifecycle protocol with a fixture only.
+    let body = b"import sys\nif sys.argv[1] == 'begin': print('cafe')\nelif sys.argv[1:] == ['end', 'cafe']: open('released', 'x').close()\nelse: sys.exit(1)\n";
+    let script = h.join("hook.py");
+    fs::write(&script, body)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o600))?;
+    let config = folder.join("beeper-lifecycle.json");
+    fs::write(
+        &config,
+        serde_json::to_vec(&json!({"script":script,"sha256":hex::encode(Sha256::digest(body))}))?,
+    )?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+    let mut child = command(
+        &h,
+        &[
+            "listen",
+            "--ready",
+            "--timeout",
+            "5",
+            "beeper-requests",
+            "--account",
+            "example",
+        ],
+    )
+    .stdout(Stdio::piped())
+    .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let ready = lines.next().expect("subscription")?;
+    assert!(ready.contains("listening"));
+    assert!(!h.join("released").exists());
+    // SAFETY: signal only the live positive PID of this unreaped child.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    assert_eq!(child.wait()?.code(), Some(130));
+    assert!(h.join("released").is_file());
+    assert!(lines.next().is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires exactly one running Beeper Desktop process on macOS"]
 fn isolated_service_reuses_one_registration_and_catches_up_on_rearm() -> Result<()> {
     let d = tempfile::tempdir()?;
     let h = d.path();

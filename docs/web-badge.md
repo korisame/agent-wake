@@ -13,6 +13,8 @@ Some inboxes replace the number with a dot when no conversation is open. If the 
 
 With `--title-label` a bare control can mean the site is still synchronizing. This pauses observation and preserves the previous count until a number returns. Only an explicit zero in the control or the matching title resets the count to zero. If a site never displays zero, clearing the inbox can leave a pause that hides the next arrival. Reconcile any pending items and verify the new baseline before relying on the watch.
 
+For sites where a verified empty inbox shows both an unnumbered link and an unnumbered public title, `--zero-on-bare-link` allows that exact pair to establish zero. It requires `--role link` and `--title-label`. A missing label or different title does not qualify. Opt in only after observing a fully synchronized empty state. A site that temporarily presents the same pair during a reload can cause a false reset. See the [Instagram web app example](inboxes.md#instagram-web-app).
+
 ## Register once
 
 In this example the selected page is the only window at the example origin and path. Replace every selector with verified values. Omit `--unique-window` to start from the focused window instead. Use the PID of the chosen browser.

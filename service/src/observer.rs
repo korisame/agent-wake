@@ -91,16 +91,19 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         }
         let read_started = Instant::now();
         let observed = (|| -> Result<bool> {
-            if let Source::WebBadge(rule) = &j.source {
+            if let Source::Arrival(rule) = &j.source {
+                return candidates.arrival(rule, j.generation, &mut j.cursor, &mut ev);
+            }
+            if let Some(pid) = j.source.counter_pid() {
                 let reader = match &mut badge {
                     Some(live) => live,
                     None => badge.insert(return_ui::badge::Reader::start(
-                        rule,
+                        &j.source,
                         &j.cursor,
                         Duration::from_secs(delay as u64),
                     )?),
                 };
-                return reader.check(rule, &mut j.cursor, &ev);
+                return reader.check(pid, &mut j.cursor, &ev);
             }
             if let Source::Handoff(rule) = &j.source {
                 let reader = match &mut pinned {
@@ -170,7 +173,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 j.retry = 0;
                 j.fault = None;
             }
-            Err(_) if matches!(j.source, Source::WebBadge(_)) => {
+            Err(_) if j.source.counter_pid().is_some() => {
                 // A busy browser can interrupt AX IPC during a window change.
                 // Rebind *only* to the saved pin and keep the last stable count.
                 // Stop immediately for a changed browser or revoked permission.
@@ -178,13 +181,11 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 if let Some(b) = &mut j.cursor.badge {
                     b.available = false;
                 }
-                let Source::WebBadge(rule) = &j.source else {
-                    unreachable!()
-                };
+                let pid = j.source.counter_pid().context("missing counter PID")?;
                 let time = now();
                 if let Some(backoff) = counter_backoff(j.attempts, read_started.elapsed())
                     && until > time
-                    && return_ui::badge::can_recover(rule, &j.cursor)
+                    && return_ui::badge::can_recover(pid, &j.cursor)
                 {
                     j.phase = Phase::Retrying;
                     j.retry = time + backoff;
@@ -199,7 +200,14 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                     };
                     j.reader = None;
                     j.runtime.birth = None;
-                    j.fault = Some("counter unavailable, check original browser and tab".into());
+                    j.fault = Some(
+                        if matches!(j.source, Source::WindowBadge(_)) {
+                            "counter unavailable, check original app window"
+                        } else {
+                            "counter unavailable, check original browser and tab"
+                        }
+                        .into(),
+                    );
                 }
             }
             Err(_) if j.needs_original_page() => {
@@ -272,8 +280,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         }
         let mut duration = Duration::from_secs(delay as u64);
         // WAL writes can wake kqueue before the commit becomes visible.
-        let sqlite = j.source.app().is_some()
-            || matches!(&j.source,Source::Turn(t) if t.harness==agent_wake::turn::Harness::Hermes);
+        let sqlite = j.source.sqlite();
         if settle && sqlite {
             duration = duration.min(Duration::from_millis(100));
         }

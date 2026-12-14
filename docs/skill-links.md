@@ -15,6 +15,20 @@ sh packaging/skill.sh codex check-links
 
 Both plans are read-only and also work before installing the core skill. Use the table to review decisions and JSON to see proposed text. `install-linked` installs or verifies the core, then writes just the `ready` links. `review` in the decision column needs an explicit choice. The last command checks the current files. Use `sh packaging/skill.sh codex install` by itself to install only Agent Wake. Keep that route if your skill manager owns all other files.
 
+## Upgrade an earlier installation
+
+Review the new `SKILL.md` and run `sh verify.sh` from `service/`. Then choose the client that owns the local copy.
+
+```sh
+sh packaging/skill.sh codex upgrade
+sh packaging/skill.sh codex check
+sh packaging/skill.sh codex plan --table
+```
+
+The explicit upgrade checks the packaged skill against the verified build. It accepts only an unmodified known earlier revision at the client's standard install location. Repeating it is harmless. It does not apply any links. A custom edit, linked directory, external manager or unexpected version requires a separate comparison. Preserve local instructions and merge the relevant changes into the owning copy. Skip `upgrade` on clients that share a symlink to it.
+
+Review the link plan after updating the core. With a pristine core, `install-linked` applies the reviewed choices. For an independently maintained compatible core, use `agent-wake skills codex apply --only "$key"` and `agent-wake skills codex check --only "$key"` after the review.
+
 ## Choose the exact skills
 
 Each item reports its local key, decision, reason and, when applicable, the proposed instruction. Use keys from your own plan. A named selection excludes **every other skill**, even when it was marked ready. For example, with a personal skill called `release-builds`, you can inspect, apply, verify and remove its link as follows.
@@ -31,10 +45,10 @@ Repeat `--only` for several keys. Omit `--route` to accept the suggestion for ea
 | Route | Use when | Evidence that ends the wait |
 | --- | --- | --- |
 | `job` | A long build, batch, training job or render ends | Check the producer's recorded outcome and outputs. An exit by itself does not prove success. |
-| `download` | An export arrives at a known local path | Check stability, expected size or trusted digest, then open the result. |
+| `download` | A download or export has a known path or a predictable folder and filename pattern | Prefer a trusted digest for `artifact`. Use `arrival` for a new name, then inspect the actual file. |
 | `turn` | Another supported local session is already working | Match the exact session and final state. Verify the actual deliverable. |
-| `mail` | A known correspondent replies in synced Mail | Verify sender, receiving folder, conversation and substance. |
-| `chat` | A specific Beeper conversation can unblock work | Verify the precise network, account, room and relevant participant. Separate unsynced request queues. |
+| `mail` | A known correspondent replies in Apple Mail, including a synchronized Exchange mailbox | Verify account, receiving folder, sender and substance. An Outlook alert alone is only a hint. |
+| `chat` | A direct WhatsApp chat, synced conversation, Instagram inbox or Telegram window can unblock work | [Choose an exact source first](inboxes.md). If only a counter is available, verify all relevant activity in the correct account. |
 | `reply` | A reply could land in email or chat | Inspect the first relevant result. Close redundant watches once the goal is met. |
 | `delivery` | A person or export job will supply a file | Verify the actual attachment or approved version, including any requested human sign-off. |
 | `review` | An external service may announce a decision | Reopen the official case and verify its actual status. A receipt only proves submission. |
@@ -66,7 +80,7 @@ The scanner runs locally. It uses the advertised purpose and common English and 
 The CLI uses standard home directories, independent of your current project. Custom profiles, project roots, plugin caches, system folders and hidden directories are outside the scan. It accepts ordinary UTF-8 files up to 256 KiB with a simple name and description header. Directory names must start with a letter or digit and use ASCII letters, digits, dots, underscores or hyphens. A scan stops after 2,048 entries per client. Reload the skill catalog normally for a fresh session. File verification does not establish that an existing chat has refreshed its prompt.
 
 - **Ready** means a strong match or an explicit selection. **Review** requires an explicit key. **Skip** has no suitable default. A human may select a reviewed route for a workflow that the rules missed.
-- **Existing** preserves earlier references to Agent Wake. Inspect their meaning separately. **Linked** is a verified managed block. A shared alias is left intact. Edit the original once via the `agents/` key. The change is visible to every client using that same file.
+- **Existing** preserves earlier references to Agent Wake. Inspect their meaning separately. **Linked** is a verified managed block. A shared alias is left intact. Edit the original once via the `agents/` key. The change is visible to every client using that same file. A plan can mark an exact earlier chat, mail, job or download block for refresh. Review the proposed text. Applying the selected update preserves unrelated skill content and its line endings.
 - **Protected** includes unsafe or read-only files, hard links, external links, skills with their own Git metadata and recognized Hermes bundles. Skills declaring a source repository require explicit review. Check upstream ownership for other copies as well. Reapply after a third-party update only if the workflow still benefits.
 - An edited, duplicated or unknown block is a **conflict**. Keep a copy, review the differences and reconcile the block before retrying. Unrelated text and frontmatter stay intact. The tool checks file ownership, locks and content, stages beside the original and exchanges the two entries on macOS. It tries to reverse earlier changes if a later write fails. There is no crash-atomic transaction across multiple folders. Rerun the plan after an interruption.
 

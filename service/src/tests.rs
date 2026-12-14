@@ -150,8 +150,12 @@ fn request_flag_can_follow_a_newer_message_and_restart() -> Result<()> {
     assert!(!next.source.check(h, &mut next.cursor, 0, false)?);
     next.phase = Phase::Matched;
     fresh.save(&next)?;
-    assert!(fresh.close(&job.id, Some(1)).is_err());
-    fresh.close(&job.id, Some(2))?;
+    assert!(
+        fresh
+            .close(&job.id, Some(1), dashboard::Action::Stopped)
+            .is_err()
+    );
+    fresh.close(&job.id, Some(2), dashboard::Action::Stopped)?;
     assert!(fresh.get(&job.id).is_err());
     Ok(())
 }
@@ -340,6 +344,7 @@ fn agy_adapter_checks_id_and_status_and_uses_no_source_text() -> Result<()> {
         session: session.clone(),
         target: Target::Agy,
         agy_model: None,
+        hermes: None,
         cwd: home.to_owned(),
         source: Source::Signal {
             name: "internal-reference".into(),
@@ -621,12 +626,72 @@ fn databases_are_local_regular_and_read_only() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn duplicate_registration_rejects_replaced_bindings_but_keeps_progress() -> Result<()> {
+    use agent_wake::{alerts::Alert, arrival::Arrival, web_badge::WindowBadge};
+    let dir = tempdir()?;
+    let inbox = dir.path().canonicalize()?.join("drop");
+    fs::create_dir(&inbox)?;
+    let mut old = local_signal(dir.path(), "");
+    old.source = Source::Arrival(Arrival {
+        directory: inbox.clone(),
+        extension: "csv".into(),
+        prefix: None,
+        bytes: None,
+        quiet_ms: 100,
+    });
+    old.cursor = old.source.snapshot(dir.path(), None)?;
+    let mut request = old.clone();
+    fs::write(inbox.join("orders.csv"), b"new")?;
+    request.cursor = request.source.snapshot(dir.path(), None)?;
+    assert_ne!(old.cursor.recent, request.cursor.recent);
+    assert!(old.same_instance(&request));
+    fs::rename(&inbox, dir.path().join("moved"))?;
+    fs::create_dir(&inbox)?;
+    request.cursor = request.source.snapshot(dir.path(), None)?;
+    assert!(old.overlaps(&request) && !old.same_instance(&request));
+
+    old.source = Source::AppAlert(Alert {
+        app: "org.example.app".into(),
+        instagram: false,
+    });
+    old.cursor.binding = "0".into();
+    old.cursor.stamp = "original".into();
+    request = old.clone();
+    request.cursor.binding = "3".into();
+    request.cursor.position = 100;
+    assert!(old.same_instance(&request));
+    old.cursor.binding = "2".into();
+    assert!(!old.same_instance(&request));
+    old.cursor.binding = "3".into();
+    request.cursor.stamp = "replacement".into();
+    assert!(!old.same_instance(&request));
+
+    old.source = Source::WindowBadge(WindowBadge {
+        pid: 42,
+        label: "a".repeat(64),
+    });
+    request = old.clone();
+    request.cursor.badge = Some(agent_wake::web_badge::Reading::initial(7));
+    assert!(old.same_instance(&request));
+    request.cursor.stamp = "new-window".into();
+    assert!(!old.same_instance(&request));
+    request.cursor = old.cursor.clone();
+    request.cursor.position += 1;
+    assert!(!old.same_instance(&request));
+    request.cursor = old.cursor.clone();
+    request.cursor.binding = "another-boot".into();
+    assert!(!old.same_instance(&request));
+    Ok(())
+}
+
 fn local_signal(home: &Path, name: &str) -> Job {
     Job {
         id: Uuid::new_v4().to_string(),
         session: String::new(),
         target: Target::Wait,
         agy_model: None,
+        hermes: None,
         cwd: home.to_owned(),
         source: Source::Signal { name: name.into() },
         cursor: Cursor::default(),
@@ -677,6 +742,7 @@ fn long_counter_reconnect_reports_its_generation_without_consuming_it() -> Resul
         label: "Unread".into(),
         role: Control::Toggle,
         title_label: None,
+        zero_on_bare_link: false,
         unique_window: true,
     };
     rule.normalize()?;
@@ -989,6 +1055,7 @@ fn rearm_rechecks_cross_session_cycles_before_changing_generation() -> Result<()
         j.source = Source::Turn(Turn {
             harness: Harness::Codex,
             from_session: from.into(),
+            from_profile: None,
             transcript: None,
         });
         j.target = Target::Codex;

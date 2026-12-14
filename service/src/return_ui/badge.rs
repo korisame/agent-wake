@@ -5,6 +5,7 @@ use super::{Bound, Cursor, Element, LIMIT, Observer, STABLE, Scope, ax, complete
 use agent_wake::{
     events::Events,
     process,
+    sources::Source,
     web_badge::{Reading, WebBadge},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -71,7 +72,15 @@ impl Control {
         {
             return Some(n);
         }
-        self.node.badge_count(rule)
+        let count = self.node.badge_count(rule)?;
+        if count == 0
+            && self.node != self.page
+            && rule.zero_on_bare_link
+            && !self.page.confirms_empty_link(rule)
+        {
+            return None;
+        }
+        Some(count)
     }
 }
 struct View {
@@ -151,10 +160,10 @@ impl View {
     }
 }
 
-pub fn can_recover(rule: &WebBadge, cursor: &Cursor) -> bool {
+pub fn can_recover(pid: u32, cursor: &Cursor) -> bool {
     ax::authorized()
         && process::boot().is_ok_and(|b| b == cursor.binding)
-        && process::birth(rule.pid).is_ok_and(|t| i64::try_from(t).ok() == Some(cursor.position))
+        && process::birth(pid).is_ok_and(|t| i64::try_from(t).ok() == Some(cursor.position))
 }
 
 pub fn preflight(rule: &WebBadge, cursor: &mut Cursor) -> Result<serde_json::Value> {
@@ -208,12 +217,30 @@ impl Stability {
 fn observe(
     mut wake: UnixStream,
     tx: SyncSender<Option<u32>>,
-    rule: WebBadge,
+    source: Source,
     cursor: Cursor,
     ttl: Duration,
 ) -> Result<()> {
     let deadline = Instant::now() + ttl;
-    let mut view = View::new(&rule, &cursor)?;
+    // Keep the accessibility objects on their own run loop. Both readers
+    // share the same stability and duplicate suppression rules.
+    let mut read: Box<dyn FnMut(Option<u32>) -> Result<Option<u32>>> = match source {
+        Source::WebBadge(rule) => {
+            let mut view = View::new(&rule, &cursor)?;
+            Box::new(move |last| {
+                let result = view.read(&rule, last);
+                if result.is_err() || !ax::complete() {
+                    view.control = None;
+                }
+                result
+            })
+        }
+        Source::WindowBadge(rule) => {
+            let view = super::window::View::new(&rule, &cursor)?;
+            Box::new(move |_| view.read(&rule))
+        }
+        _ => bail!("missing counter source"),
+    };
     let mut baseline = cursor.badge.context("counter cursor missing")?.count;
     let mut published = None;
     let mut candidate = Stability::default();
@@ -230,14 +257,13 @@ fn observe(
         } else {
             published.flatten()
         };
-        let value = match view.read(&rule, last) {
+        let value = match read(last) {
             Ok(x) if ax::complete() => {
                 retries = 0;
                 x
             }
             _ if retries < 3 && ax::authorized() && Instant::now() < deadline => {
                 candidate = Stability::default();
-                view.control = None;
                 let pause = Duration::from_millis(150 << retries);
                 retries += 1;
                 ax::drain_burst(pause.min(deadline.saturating_duration_since(Instant::now())))?;
@@ -285,14 +311,14 @@ pub struct Reader {
     pending: bool,
 }
 impl Reader {
-    pub fn start(rule: &WebBadge, cursor: &Cursor, ttl: Duration) -> Result<Self> {
+    pub fn start(source: &Source, cursor: &Cursor, ttl: Duration) -> Result<Self> {
         let (mut wake, tx) = UnixStream::pair()?;
         let (sender, values) = sync_channel(2);
-        let (rule, cursor) = (rule.clone(), cursor.clone());
+        let (source, cursor) = (source.clone(), cursor.clone());
         thread::Builder::new()
-            .name("Agent Wake · web counter".into())
+            .name("Agent Wake · counter".into())
             .spawn(move || {
-                let _ = observe(tx, sender, rule, cursor, ttl);
+                let _ = observe(tx, sender, source, cursor, ttl);
             })?;
         wake.set_read_timeout(Some(Duration::from_secs(12)))?;
         wake.read_exact(&mut [0])?;
@@ -305,12 +331,12 @@ impl Reader {
             pending: true,
         })
     }
-    pub fn check(&mut self, rule: &WebBadge, cursor: &mut Cursor, ev: &Events) -> Result<bool> {
+    pub fn check(&mut self, pid: u32, cursor: &mut Cursor, ev: &Events) -> Result<bool> {
         ev.readable(&self.wake)?;
-        ev.process(rule.pid as usize)?;
+        ev.process(pid as usize)?;
         ensure!(
-            cursor.position == i64::try_from(process::birth(rule.pid)?)?,
-            "browser changed"
+            cursor.position == i64::try_from(process::birth(pid)?)?,
+            "application changed"
         );
         let state = cursor.badge.as_mut().context("missing counter")?;
         if !self.pending {

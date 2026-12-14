@@ -111,6 +111,7 @@ if [ -e "$plist" ] && { [ ! -e "$manifest" ] || [ "$handoff" = yes ]; }; then
 fi
 if [ "$action" = install ] && [ "$loaded" = yes ] && [ -e "$manifest" ] && cmp -s "$exe" "$bin" && cmp -s "$tmp" "$plist"; then
   echo 'Already installed'
+  echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
   echo 'For optional skill links, run sh packaging/skill.sh codex plan --table or substitute agy, claude or hermes.'
   exit 0
 fi
@@ -145,6 +146,7 @@ if [ "$action" = install ]; then
   launchctl bootstrap "$scope" "$plist"
   registered_here
   "$exe" --version
+  echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
   echo 'For optional skill links, run sh packaging/skill.sh codex plan --table or substitute agy, claude or hermes.'
 else
   rm -f "$exe" "$plist" "$manifest"

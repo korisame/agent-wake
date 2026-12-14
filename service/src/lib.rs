@@ -1,5 +1,7 @@
 //! Passive source readers and private IPC shared by the two executables.
 //! No model invocations, shell commands or network services here.
+pub mod alerts;
+pub mod arrival;
 pub mod events;
 pub mod handoff;
 pub mod ipc;
@@ -13,3 +15,4 @@ pub mod sources;
 pub mod turn;
 mod usage;
 pub mod web_badge;
+pub mod whatsapp;

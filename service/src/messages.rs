@@ -17,8 +17,8 @@ fn digest(s: &str) -> bool {
 impl Queue {
     pub fn validate(&self, job: &Job) -> Result<()> {
         ensure!(
-            job.source.app().is_some(),
-            "--per-message requires beeper, beeper-requests, mail or mail-set"
+            job.source.messages(),
+            "--per-message requires whatsapp, beeper, beeper-requests, mail or mail-set"
         );
         let c = &job.cursor;
         ensure!(
@@ -51,8 +51,8 @@ impl Job {
     /// of an ordinary batch. No finish-and-register gap or cursor rewind.
     pub(super) fn split_batch(&mut self) -> Result<()> {
         ensure!(
-            self.source.app().is_some(),
-            "--per-message requires beeper, beeper-requests, mail or mail-set"
+            self.source.messages(),
+            "--per-message requires whatsapp, beeper, beeper-requests, mail or mail-set"
         );
         let c = &mut self.cursor;
         let n = c.matches.len();

@@ -71,6 +71,68 @@ fn only_one_consumer_can_finish_and_a_failed_ending_survives() -> Result<()> {
 }
 
 #[test]
+fn shell_status_has_no_payload_and_cannot_replace_a_receipt() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let (_service, _anchor) =
+        support::first(h, &["watch", "--target", "wait", "signal", "anchor"])?;
+    let watch = run(h, &["watch", "--target", "wait", "signal", "export"])?;
+    let id = watch["id"].as_str().unwrap();
+    for args in [
+        &["emit", id, "--exit-code", "0"][..],
+        &["emit", id, "--generation", "1", "--exit-code", "256"],
+        &[
+            "emit",
+            id,
+            "--generation",
+            "1",
+            "--exit-code",
+            "0",
+            "--ending",
+            "failed",
+        ],
+        &[
+            "emit",
+            id,
+            "--generation",
+            "1",
+            "--exit-code",
+            "0",
+            "--routine",
+        ],
+        &["emit", id, "--generation", "1", "--exit-code", "0; false"],
+    ] {
+        assert!(support::run(h, args).is_err());
+    }
+    let failed = ["emit", id, "--generation", "1", "--exit-code", "130"];
+    assert_eq!(support::run(h, &failed)?["ending"], "failed");
+    assert_eq!(support::run(h, &failed)?["ending"], "failed");
+    assert!(support::run(h, &["emit", id, "--generation", "1", "--exit-code", "0"]).is_err());
+    assert!(
+        !support::run(h, &["show", id])?
+            .to_string()
+            .contains("exit_code")
+    );
+    support::run(h, &["rearm", id, "--generation", "1"])?;
+    assert!(support::run(h, &failed).is_err());
+    let done = ["emit", id, "--generation", "2", "--exit-code", "0"];
+    assert_eq!(support::run(h, &done)?["ending"], "completed");
+    support::run(
+        h,
+        &[
+            "await",
+            id,
+            "--generation",
+            "2",
+            "--finish",
+            "--timeout",
+            "2",
+        ],
+    )?;
+    Ok(())
+}
+
+#[test]
 fn typed_signal_is_immutable_and_does_not_leak_into_the_next_generation() -> Result<()> {
     let d = tempfile::tempdir()?;
     let h = d.path();

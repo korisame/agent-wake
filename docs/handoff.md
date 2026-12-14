@@ -13,7 +13,7 @@ For example, a user signs in while an export is blocked. The original tab return
 | Email confirmation on another device | The original page updates to show a specific verified state, or the official service separately sends a reliable notice of completed verification | A verification link, one-time code, generic receipt or a different tab |
 | A portal later decides a case | A scoped [Mail notification](recipes.md) followed by an official status check | A submitted form, silence or an unchanged tab |
 
-Use ordinary browser callbacks when they already meet the need. If there is no trusted return condition, keep the manual handback. Never arm a guess based on arbitrary page text.
+Use ordinary browser callbacks when they already meet the need. If there is no trusted return condition, keep the manual handback. A separate [dashboard check-in](dashboard.md#ask-the-task-to-check-again) can ask the original task to recheck without a chat message. A check-in cannot satisfy a browser watch or take control back from a person. Never arm a guess based on arbitrary page text.
 
 ## Before asking the person
 

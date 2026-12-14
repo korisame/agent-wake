@@ -2,6 +2,21 @@
 
 Start from [the local demo](../README.md#quick-start). These examples use shell variables for IDs and selectors you have independently verified. Run one recipe at a time. Put the global watch options **before** the source name.
 
+## Wait in a terminal
+
+Use `listen` for one short-lived wait owned by a terminal, a Shortcut or a tool that can keep a command open. The command is also available from the build directory before installation. It creates no Agent Wake store or saved registration.
+
+```sh
+agent-wake listen --timeout 0 artifact "$output"
+agent-wake listen --timeout 600 artifact "$output" --bytes "$expected_size"
+```
+
+The first command checks access and establishes a disposable baseline. `checked` says nothing about completion. The second waits for a new, stable file. Expect one line of JSON. A match returns exit code 0, a timeout returns 124 and an invalid or inaccessible source returns an error. The default is 300 seconds, with a maximum of 86400. Use `--ready` to print a separate `listening` line after subscription. A match detected on the first check can return immediately.
+
+Start the producer only after registration. Use `watch` with a deadline if the producer can outlive the caller, the machine may restart or more than one program needs the result. The `signal`, `check-in` and `agy-usage` sources require a saved watch. Foreground waits need direct access in the current host. The optional Mail Reader works on registered watches.
+
+On macOS, a workflow can also run an existing [Shortcut from a shell](https://support.apple.com/en-gb/guide/shortcuts-mac/-apd455c82f02/mac) and report its exit status. Check that the Shortcut itself waits for its work to finish. If it just opens an app, wait for the resulting file instead.
+
 ## A human signs in
 
 Before asking someone to complete a manual step, check for a reliable public control at the expected origin. Use [a one-shot manual return](handoff.md) to resume without a confirmation message. If an email contains a link to confirm, leave that link to the user. Only a separate notice of completed verification or a changed page can indicate that it is time to check again.
@@ -21,18 +36,20 @@ gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
 On the producer side, you can adapt an existing script with a small shell function. Keep the primary command's status. Save its logs or output in the original job system. Pass only the ID and generation through your own private channel.
 
 ```sh
-run_and_report() {
-  local job_id="$1" job_gen="$2" rc=0 outcome=completed
+agent_wake_report_job() {
+  local job_id="$1" job_gen="$2" rc=0
   shift 2
   "$@" || rc=$?
-  if [ "$rc" -ne 0 ]; then outcome=failed; fi
-  if [ "$rc" -eq 130 ] || [ "$rc" -eq 143 ]; then outcome=interrupted; fi
-  agent-wake emit "$job_id" --generation "$job_gen" --ending "$outcome" ||
+  agent-wake emit "$job_id" --generation "$job_gen" --exit-code "$rc" ||
     printf '%s\n' 'Delivery unconfirmed. Verify state before retrying the signal.' >&2
   return "$rc"
 }
-run_and_report "$id" "$gen" cargo test --release --locked
+agent_wake_report_job "$id" "$gen" cargo test --release --locked
 ```
+
+The shell above runs a command you chose. Agent Wake receives only a status in the range 0–255 and saves `completed` for zero or `failed` otherwise. If the producer explicitly knows that work was interrupted, use `--ending interrupted` instead. A killed producer may never emit. Keep a deadline. Never turn text from a message or an event into a shell command.
+
+For CI, a local producer can use `agent_wake_report_job "$id" "$gen" gh run watch "$run_id" --repo "$repo" --exit-status`. Pin the repository and run ID. [GitHub CLI](https://cli.github.com/manual/gh_run_watch) checks the remote run periodically. Only the local handoff is event-driven. An authentication or network error can also make the command fail, so verify the actual run before reporting the build result.
 
 On the consumer side, wait once. A second identical `emit` for that generation is harmless. Conflicting outcomes and stale generations are rejected. Only retry delivery if necessary. Running the producer again can repeat its side effects.
 
@@ -62,7 +79,9 @@ agent-wake list --all
 
 `stopped` confirms removal. `absent` means neither an active watch nor a result existed for that ID. A client turn already submitted can still finish. Other watches, source messages and conversations stay intact.
 
-For a counter that **ends after ten distinct messages** register a verified account, chat and sender. The same option works with `mail` and `mail-set`.
+To preserve even a newly arrived event in the **same** generation, add `--pending-only` to `stop`. This is the setting used by the [dashboard](dashboard.md#stop-one-watch). It refuses an active delivery or an existing result.
+
+For a counter that **ends after ten distinct messages** register a verified account, chat and sender. The same option works with [direct WhatsApp chats](inboxes.md#whatsapp-for-mac), `mail` and `mail-set`.
 
 ```sh
 agent-wake watch --target codex --stop-after 10 beeper \
@@ -71,7 +90,7 @@ agent-wake watch --target codex --stop-after 10 beeper \
 
 `--stop-after` enables single-message delivery for these sources. The limit starts at generation 1 and survives restarts. Confirm each event before running `rearm "$id" --generation "$gen"`. Keep the returned generation. The final match stops observation even before acknowledgement. Finish after handling it. A final `rearm` returns `finished` and discards any excess references. Check the original session for delivery. A queued turn can still be waiting for the client. A failed or uncertain delivery requires review.
 
-For any other source use a limit of 1. For a human decision such as a supplier agreeing to a date, skip the numeric limit. Read the actual reply, then finish when the condition is satisfied. Stop any remaining watches dedicated solely to the same completed task. Keep unrelated work active.
+`arrival` also supports a limit of several files. For other sources use a limit of 1. For a human decision such as a supplier agreeing to a date, skip the numeric limit. Read the actual reply, then finish when the condition is satisfied. Stop any remaining watches dedicated solely to the same completed task. Keep unrelated work active.
 
 ## Wait for several events
 
@@ -121,6 +140,8 @@ Only `matched` returns a successful process status. Invalid or stale references 
 
 ## An export or download
 
+Already using a shared folder with another device? For a one-time signal from a phone, a cloud flow or a remote workstation, see [private markers](markers.md).
+
 ```sh
 agent-wake watch --target wait artifact "$output" --quiet-ms 1000 --bytes "$expected_size"
 ```
@@ -144,7 +165,35 @@ Use `--finish` only for one `--target wait` consumer when the match itself is su
 
 The parent directory must exist. Without `--bytes`, any new or changed non-empty regular file can qualify. `--existing` includes a file already present. A write, replacement or size change restarts the quiet interval. After recovery a surviving candidate waits the full interval again. A stalled producer can appear stable. Validate the checksum, format and expected content, or have the producer publish a final file atomically and emit a signal.
 
-For creation, deletion or replacement, including an empty marker, use `agent-wake watch --target wait file "$output"`. Transient changes can coalesce. Neither file adapter reads the file's contents.
+For creation, deletion or replacement, including an empty marker, use `agent-wake watch --target wait file "$output"`. Transient changes can coalesce. Only the explicit `artifact --sha256` check reads the contents.
+
+## An unknown filename
+
+An invoicing tool adds a date to each export. A browser changes the filename on its second download. A scanner writes a sequence of PDFs. Give each workflow a small dedicated drop folder. Register before starting the transfer. Prefer an exact `artifact` when you know the final path.
+
+```sh
+agent-wake listen --timeout 900 --include-path arrival "$folder" \
+  --extension pdf --prefix "Invoice-" --quiet-ms 1500
+```
+
+For a durable batch of three files, save the returned ID and generation. After each match, resolve the path **before** rearming.
+
+```sh
+arm=$(agent-wake watch --target wait --stop-after 3 --until "$deadline" \
+  arrival "$folder" --extension csv --prefix "Export-")
+id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
+gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
+agent-wake await "$id" --generation "$gen" --timeout 600
+agent-wake arrival-path "$id" --generation "$gen"
+```
+
+Read the JSON path as untrusted data. Check the file's identity, format and contents before use. `arrival-path` refuses a stale generation or a changed match. Run `agent-wake rearm "$id" --generation "$gen"` only after review. Use its new generation on the next pass. The last rearm closes the batch. `stop` can end the wait early.
+
+- The folder must exist. This is a non-recursive watch. Extension matching ignores ASCII case. The optional prefix is literal and case-sensitive. Files already matching at registration, in-place edits to them, dotfiles, links, common partial extensions and Office lockfiles are excluded. A new file object replacing a previous name can qualify. A rename into the selector can qualify too.
+- Each new regular file must have a nonzero, stable size. Use `--bytes` when the size is known. The default quiet interval is one second. A file can still be incomplete or a cloud placeholder. Validate it independently. Prefer an atomic rename from a temporary extension.
+- A reader listens to directory changes and individual candidates. It keeps separate quiet intervals, with no idle scan timer. Rearming keeps other unseen objects eligible, provided they are still present. There is no arrival-order guarantee. Short-lived files, reused file IDs and files that disappear while the reader is offline can be missed.
+- Use a folder with at most 4096 entries, 256 matching files and 64 pending candidates. Exceeding a limit or replacing the folder raises a reader error. Narrow the filter or choose a dedicated folder. A protected location may need an authorized host again after login.
+- A saved watch includes the directory and selector. Its cursor contains fingerprints of file identities. The actual matching filename is returned only by `arrival-path` or foreground `--include-path`. Neither is sent to the agent automatically.
 
 ## A process you did not start
 
@@ -223,19 +272,45 @@ Treat every matching notification as a reason to reopen the trusted service. A r
 ```sh
 agent-wake watch --target wait turn --harness codex --from-session "$source_id"
 agent-wake watch --target wait turn --harness claude --from-session "$other_id" --transcript "$transcript"
+agent-wake watch --target wait turn --harness hermes --from-profile "$profile" --from-session "$sid"
 ```
 
 Choose a single existing local conversation. The accepted harnesses are `codex`, `agy`, `agy-app`, `agy-ide`, `hermes` and `claude`. Claude requires the exact project transcript under the user's home, ending in `projects/<project>/<session-id>.jsonl`. The index or transcript must already exist. Check the source right after registration if the turn may have finished during setup. Intermediate tool calls do not qualify. Review `ending` and the real result. A completed turn can still contain a refusal or a failed task.
 
 To chain clients, replace `--target wait` with the destination and an exact `--session`. Keep producer and consumer separate. Direct cycles are checked on registration and rearm. Avoid indirect feedback through custom scripts or chat replies. Only a previously authorized task may continue.
 
-## A usage threshold
+## Usage thresholds
+
+### Codex
 
 ```sh
 agent-wake watch --target wait --until "$deadline" codex-usage --thread "$thread" --percent 99
 ```
 
 The source observes new core five-hour or weekly usage metadata in one Codex thread. A quiet thread may see no fresh samples even if the account is used elsewhere. Check the provider's current values immediately after registration and again on a match. Missing windows never count as a reset. After rearming, the high state must clear before another crossing. This feature performs no purchase, account change or reset. Consult the [provider's reset rules](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex).
+
+### Antigravity
+
+Use the signed-in [Antigravity CLI usage command](https://antigravity.google/docs/cli/commands/usage/) to list fractional buckets. Choose the exact bucket belonging to the intended account. Available IDs and the number of buckets vary.
+
+```sh
+agy usage --json | agent-wake agy-sample
+arm=$(agent-wake watch --target wait --until "$deadline" agy-usage --bucket "$bucket" --percent 99)
+id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
+gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
+agy usage --json | agent-wake agy-sample "$id" --generation "$gen"
+```
+
+At 99% used, 1% or less remaining qualifies. The first high sample can match immediately. After rearm, supply a below-threshold sample before another crossing. Missing, duplicate or invalid buckets are errors. Samples are producer assertions. A stale file or a different signed-in account can give the wrong answer. Supply fresh output from the same account.
+
+For an initial query and further queries on subsequent final turns in one existing session, use the foreground producer below **instead of** submitting samples by hand.
+
+```sh
+agent-wake agy-follow "$id" --generation "$gen" \
+  --harness agy --from-session "$conversation" --timeout 3600
+```
+
+This requires a trusted `~/.local/bin/agy` executable. Select `agy`, `agy-app` or `agy-ide` for the **turn source**. Usage always comes from the CLI login. The command can contact Google for usage information. It starts no model turn. It ends on a match, interruption, timeout or a changed watch. Stopping the producer leaves the saved watch for review. Use one producer per generation. Never follow the same Antigravity session that receives the wake.
 
 ## When a schedule still helps
 

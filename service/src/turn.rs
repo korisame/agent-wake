@@ -39,9 +39,35 @@ pub struct Turn {
     /// Exact existing local conversation ID, never a title or "latest".
     #[arg(long)]
     pub from_session: String,
+    /// Hermes only. Select one named local profile, independently of the target.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_profile: Option<String>,
     /// Only Claude Code needs the exact local <session-id>.jsonl file.
     #[arg(long)]
     pub transcript: Option<PathBuf>,
+}
+
+pub fn hermes_profile(home: &Path, profile: &str) -> Result<PathBuf> {
+    ensure!(
+        (1..=64).contains(&profile.len())
+            && profile.as_bytes()[0].is_ascii_alphanumeric()
+            && profile
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b)),
+        "use an exact lowercase Hermes profile"
+    );
+    let root = home.join(".hermes");
+    let dir = if profile == "default" {
+        root
+    } else {
+        root.join("profiles").join(profile)
+    };
+    ensure!(
+        dir.is_dir() && dir.canonicalize()? == dir,
+        "expected an existing local Hermes profile"
+    );
+    Ok(dir)
 }
 
 pub fn hermes_id(id: &str) -> Result<()> {
@@ -57,6 +83,9 @@ pub fn hermes_id(id: &str) -> Result<()> {
 impl Turn {
     pub fn normalize(&mut self) -> Result<()> {
         self.validate()?;
+        if self.from_profile.as_deref() == Some("default") {
+            self.from_profile = None;
+        }
         if let Some(path) = &mut self.transcript {
             ensure!(
                 path.symlink_metadata()?.is_file(),
@@ -75,6 +104,10 @@ impl Turn {
             return hermes_id(&self.from_session);
         }
         ensure!(
+            self.from_profile.is_none(),
+            "--from-profile is for Hermes only"
+        );
+        ensure!(
             Uuid::parse_str(&self.from_session)?.to_string() == self.from_session,
             "exact session UUID required"
         );
@@ -85,7 +118,10 @@ impl Turn {
         let root = home.canonicalize()?;
         let path = match self.harness {
             Harness::Codex => return usage::path(home, &self.from_session, &cur.binding),
-            Harness::Hermes => root.join(".hermes/state.db"),
+            Harness::Hermes => {
+                hermes_profile(&root, self.from_profile.as_deref().unwrap_or("default"))?
+                    .join("state.db")
+            }
             Harness::Claude => {
                 let p = self.transcript.as_ref().context("missing transcript")?;
                 let expected = format!("{}.jsonl", self.from_session);

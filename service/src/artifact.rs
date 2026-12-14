@@ -13,6 +13,7 @@ struct Candidate {
 #[derive(Default)]
 pub(super) struct Candidates {
     pending: HashMap<String, Candidate>,
+    arrivals: agent_wake::arrival::Tracker,
     wake_at: Option<Instant>,
 }
 
@@ -27,46 +28,77 @@ impl Candidates {
     }
 
     pub fn check(&mut self, store: &Store, j: &mut Job) -> Result<bool> {
-        let home = &store.home;
-        let Source::Artifact { quiet_ms, .. } = &j.source else {
-            return j.source.check(home, &mut j.cursor, j.since, j.emitted);
+        if !matches!(&j.source, Source::Artifact { .. }) {
+            return j
+                .source
+                .check(&store.home, &mut j.cursor, j.since, j.emitted);
+        }
+        self.artifact(
+            (&j.id, j.generation),
+            &store.home,
+            &j.source,
+            &mut j.cursor,
+            || {
+                Ok(j.until.is_some_and(|t| t <= super::now())
+                    || !store.path(&j.id, true).try_exists()?)
+            },
+        )
+    }
+
+    pub fn artifact(
+        &mut self,
+        (id, generation): (&str, u32),
+        home: &Path,
+        source: &Source,
+        cursor: &mut Cursor,
+        cancelled: impl FnMut() -> Result<bool>,
+    ) -> Result<bool> {
+        let Source::Artifact { quiet_ms, .. } = source else {
+            bail!("expected artifact");
         };
-        let mut next = j.cursor.clone();
-        let changed = j.source.check(home, &mut next, j.since, false);
+        let mut next = cursor.clone();
+        let changed = source.check(home, &mut next, 0, false);
         if !matches!(changed, Ok(true)) {
-            self.pending.remove(&j.id);
+            self.pending.remove(id);
             return changed;
         }
         let now = Instant::now();
         if self.ready(
-            &j.id,
-            j.generation,
+            id,
+            generation,
             &next.stamp,
             now,
             Duration::from_millis(u64::from(*quiet_ms)),
         ) {
-            if matches!(
-                j.source,
-                Source::Artifact {
-                    sha256: Some(_),
-                    ..
+            if !source.verify_digest(&next, cancelled)? {
+                if let Some(candidate) = self.pending.get_mut(id) {
+                    candidate.rejected = true;
                 }
-            ) {
-                let control = store.path(&j.id, true);
-                if !j.source.verify_digest(&next, || {
-                    Ok(j.until.is_some_and(|t| t <= super::now()) || !control.try_exists()?)
-                })? {
-                    if let Some(candidate) = self.pending.get_mut(&j.id) {
-                        candidate.rejected = true;
-                    }
-                    return Ok(false);
-                }
+                return Ok(false);
             }
-            j.cursor = next;
+            *cursor = next;
             Ok(true)
         } else {
             Ok(false)
         }
+    }
+
+    // Only used by single-source host and foreground readers. A directory
+    // never causes a full scan on unrelated shared listener activity.
+    pub fn arrival(
+        &mut self,
+        rule: &agent_wake::arrival::Arrival,
+        generation: u32,
+        cursor: &mut Cursor,
+        events: &mut Events,
+    ) -> Result<bool> {
+        let (matched, next) = self.arrivals.check(rule, generation, cursor, events)?;
+        self.wake_at = next;
+        Ok(matched)
+    }
+
+    pub fn begin_foreground(&mut self) {
+        self.wake_at = None;
     }
 
     fn ready(

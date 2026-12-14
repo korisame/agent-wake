@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Agent Wake</string>
+  <key>CFBundleDisplayName</key><string>Agent Wake</string>
+  <key>CFBundleIdentifier</key><string>local.agent-wake.dashboard</string>
+  <key>CFBundleExecutable</key><string>Agent Wake</string>
+  <key>CFBundleIconFile</key><string>AgentWake.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>180</string>
+  <key>CFBundleShortVersionString</key><string>1.8.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>it</string></array>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>

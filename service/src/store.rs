@@ -314,9 +314,11 @@ impl Store {
             || matches!(
                 j.source,
                 Source::CodexUsage { .. }
+                    | Source::Arrival(_)
                     | Source::Turn(_)
                     | Source::Handoff(_)
                     | Source::WebBadge(_)
+                    | Source::WindowBadge(_)
             )
             || matches!(
                 j.source,
@@ -326,6 +328,7 @@ impl Store {
                 }
             )
             || j.source.app() == Some(App::Mail)
+            || matches!(j.source, Source::Whatsapp { .. } | Source::AppAlert(_))
             || matches!(&j.source,Source::File {path} | Source::Artifact {path,..} if protected(path))
             || (j.target != Target::Wait && protected(&j.cwd))
         {
@@ -359,7 +362,7 @@ impl Store {
     }
     // Caller holds state.lock. Retire a possible old pending entry first
     // so a crash cannot revive a previously published match.
-    pub(super) fn remove(&self, id: &str) -> Result<()> {
+    fn remove(&self, id: &str) -> Result<()> {
         uuid(id)?;
         for live in [true, false] {
             let p = self.path(id, live);
@@ -371,7 +374,17 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) fn close(&self, id: &str, generation: Option<u32>) -> Result<()> {
+    pub(super) fn retire(&self, job: &Job, action: dashboard::Action) -> Result<()> {
+        self.remove(&job.id)?;
+        dashboard::record(self, job, action);
+        Ok(())
+    }
+    pub(super) fn close(
+        &self,
+        id: &str,
+        generation: Option<u32>,
+        action: dashboard::Action,
+    ) -> Result<()> {
         uuid(id)?;
         match self.get(id) {
             Ok(j) => {
@@ -383,6 +396,7 @@ impl Store {
                 if j.phase == Phase::Dispatching {
                     eprintln!("dispatch already started, removal cannot recall a turn")
                 }
+                return self.retire(&j, action);
             }
             Err(error) if generation.is_some() => return Err(error),
             Err(_) => {}
@@ -396,7 +410,7 @@ impl Store {
                 matches!(
                     j.phase,
                     Phase::Matched | Phase::Queued | Phase::Resumed | Phase::Dispatching
-                ) && (j.source.app().is_none() || j.cursor.matches.len() == 1),
+                ) && (!j.source.messages() || j.cursor.matches.len() == 1),
                 "unconfirmed delivery, verify the source before closing"
             );
             if j.generation == limit {
@@ -406,7 +420,7 @@ impl Store {
                         .is_none_or(|v| v == agent_wake::turn::Ending::Completed),
                     "failed or interrupted result retained for review"
                 );
-                self.remove(&j.id)?;
+                self.retire(j, dashboard::Action::Finished)?;
                 return Ok(Rearm::Finished);
             }
         }
@@ -434,11 +448,12 @@ impl Store {
         j.check_chain(&active)?;
         ensure!(j.phase.active() || active.len() < 64, "watch limit reached");
         ensure!(
-            !active.iter().any(|other| other.id != j.id
-                && (other.source == j.source
-                    || matches!(j.source, Source::WebBadge(_)) && other.overlaps(j))),
+            !active
+                .iter()
+                .any(|other| other.id != j.id && (other.source == j.source || other.overlaps(j))),
             "source in use"
         );
+        let prior = dashboard::Entry::from_job(j, dashboard::Action::Rearmed);
         j.phase = Phase::Starting;
         j.emitted = false;
         j.generation = j.generation.checked_add(1).context("generation overflow")?;
@@ -468,10 +483,12 @@ impl Store {
                 j.runtime.birth = None;
                 j.runtime.bridge = false;
                 self.save(j)?;
+                dashboard::append(self, prior);
                 return Ok(Rearm::Active);
             }
         }
         self.start(j)?;
+        dashboard::append(self, prior);
         Ok(Rearm::Active)
     }
     pub(super) fn verify_arm(&self, id: &str) -> Result<()> {

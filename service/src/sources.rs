@@ -16,6 +16,18 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, clap::Subcommand)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
+    /// A new macOS notification for one application. Metadata only, no sender or message guarantee.
+    AppAlert(crate::alerts::Alert),
+    /// Existing one-to-one chat in WhatsApp for Mac, identified by international number.
+    Whatsapp {
+        #[arg(
+            long = "phone",
+            value_name = "NUMBER",
+            env = "AGENT_WAKE_WHATSAPP_PHONE",
+            hide_env_values = true
+        )]
+        chat_key: String,
+    },
     /// Exact Beeper Desktop account and conversation (numeric chat ID or Matrix room).
     Beeper {
         #[arg(long)]
@@ -45,6 +57,8 @@ pub enum Source {
     MailSet(Box<MailSet>),
     /// Creation, change, replacement or deletion of one path.
     File { path: PathBuf },
+    /// A new, stable file in one folder when the final filename is unknown.
+    Arrival(crate::arrival::Arrival),
     /// A new or changed non-empty regular file, after a quiet interval.
     Artifact {
         path: PathBuf,
@@ -68,6 +82,8 @@ pub enum Source {
     Handoff(Box<crate::handoff::Handoff>),
     /// A stable increase in a public counter in one selected browser tab.
     WebBadge(Box<crate::web_badge::WebBadge>),
+    /// A stable increase in one native window title, for example Telegram (3).
+    WindowBadge(crate::web_badge::WindowBadge),
     /// One exit of an already running process of the current user. Does not report success.
     Process {
         #[arg(long)]
@@ -75,6 +91,19 @@ pub enum Source {
     },
     /// Local completion hook, triggered by emit with the watch ID.
     Signal { name: String },
+    /// One manual return from the dashboard or CLI. A cue to recheck, never approval.
+    CheckIn {
+        /// Short local label for this step. Avoid names, secrets or account details.
+        name: String,
+    },
+    /// An explicit Antigravity CLI quota sample on stdin. Use agy-sample to submit it.
+    AgyUsage {
+        /// Exact identifier returned by agy usage --json for a fractional quota.
+        #[arg(long)]
+        bucket: String,
+        #[arg(long, default_value_t = 99, value_parser = clap::value_parser!(u8).range(1..=100))]
+        percent: u8,
+    },
     /// Threshold crossing in core usage snapshots recorded by one local Codex thread.
     CodexUsage {
         #[arg(long, env = "CODEX_THREAD_ID", hide_env_values = true)]
@@ -118,6 +147,19 @@ impl App {
         })
     }
 }
+pub fn valid_check_in(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|x| x.is_ascii_alphanumeric() || b"_-".contains(&x))
+}
+pub fn valid_bucket(value: &str) -> bool {
+    (1..=96).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
 pub fn read_db(p: &Path) -> Result<Connection> {
     let m = p.symlink_metadata()?;
     // macOS may alias /var to /private/var. Resolve the parent once and
@@ -157,7 +199,7 @@ pub fn mark(c: &Connection, app: App) -> Result<i64> {
 pub(crate) fn fingerprint(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
-fn file_stamp(m: &fs::Metadata, verify: bool) -> String {
+pub(crate) fn file_stamp(m: &fs::Metadata, verify: bool) -> String {
     let mut stamp = format!(
         "{}:{}:{}:{}:{}",
         m.dev(),
@@ -193,6 +235,10 @@ impl Source {
     }
     /// Recheck that the directory entry still names the observed artifact.
     pub fn same_artifact(&self, cursor: &Cursor) -> Result<bool> {
+        if let Self::Arrival(rule) = self {
+            rule.resolve(cursor)?;
+            return Ok(true);
+        }
         let Self::Artifact { path, .. } = self else {
             return Ok(true);
         };
@@ -240,17 +286,39 @@ impl Source {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Signal { .. } => "signal",
+            Self::CheckIn { .. } => "check_in",
+            Self::AppAlert(_) => "app_alert",
+            Self::Whatsapp { .. } => "whatsapp",
             Self::File { .. } => "file",
             Self::Artifact { .. } => "artifact",
+            Self::Arrival(_) => "arrival",
             Self::Turn(_) => "turn",
             Self::Handoff(_) => "handoff",
             Self::WebBadge(_) => "web_badge",
+            Self::WindowBadge(_) => "window_badge",
             Self::Process { .. } => "process",
             Self::Mail { .. } | Self::MailSet(_) => "mail",
             Self::Beeper { .. } => "beeper",
             Self::BeeperRequests { .. } => "beeper_requests",
             Self::CodexUsage { .. } => "codex_usage",
+            Self::AgyUsage { .. } => "agy_usage",
         }
+    }
+    pub fn messages(&self) -> bool {
+        self.app().is_some() || matches!(self, Self::Whatsapp { .. })
+    }
+    pub fn counter_pid(&self) -> Option<u32> {
+        match self {
+            Self::WebBadge(rule) => Some(rule.pid),
+            Self::WindowBadge(rule) => Some(rule.pid),
+            _ => None,
+        }
+    }
+    /// SQLite WAL writes can wake a kqueue just before the commit is visible.
+    pub fn sqlite(&self) -> bool {
+        self.messages()
+            || matches!(self, Self::AppAlert(_))
+            || matches!(self, Self::Turn(t) if t.harness == crate::turn::Harness::Hermes)
     }
     pub fn app(&self) -> Option<App> {
         match self {
@@ -273,14 +341,23 @@ impl Source {
         }
         match self {
             Self::MailSet(filter) => filter.normalize()?,
+            Self::Arrival(rule) => rule.normalize()?,
+            Self::AppAlert(alert) => alert.normalize()?,
+            Self::Whatsapp { chat_key } => crate::whatsapp::normalize(chat_key)?,
             Self::BeeperRequests { account } => crate::requests::validate(account)?,
             Self::Handoff(rule) => rule.normalize()?,
             Self::WebBadge(rule) => rule.normalize()?,
+            Self::WindowBadge(rule) => rule.normalize()?,
             Self::Turn(turn) => turn.normalize()?,
             Self::Process { pid } => {
                 ensure!((2..=i32::MAX as u32).contains(pid), "invalid process ID")
             }
             Self::CodexUsage { thread, percent } => crate::usage::validate(thread, *percent)?,
+            Self::AgyUsage { bucket, percent } => ensure!(
+                valid_bucket(bucket) && (1..=100).contains(percent),
+                "invalid quota bucket or percentage"
+            ),
+            Self::CheckIn { name } => ensure!(valid_check_in(name), "invalid check-in label"),
             Self::Signal { name } => ensure!(
                 !name.is_empty()
                     && name.len() <= 96
@@ -333,8 +410,22 @@ impl Source {
     }
     pub fn subscribe(&self, home: &Path, cur: &Cursor, ev: &mut Events) -> Result<()> {
         ensure!(
-            !matches!(self, Self::Handoff(_) | Self::WebBadge(_)),
-            "browser source requires its original reader"
+            !matches!(self, Self::Arrival(_)),
+            "arrival requires a folder reader"
+        );
+        if let Self::AppAlert(_) = self {
+            let p = crate::alerts::path(home);
+            ev.optional(&p)?;
+            return ev.optional(&p.with_file_name("db-wal"));
+        }
+        if let Self::Whatsapp { .. } = self {
+            let p = crate::whatsapp::path(home);
+            ev.optional(&p)?;
+            return ev.optional(&p.with_file_name("ChatStorage.sqlite-wal"));
+        }
+        ensure!(
+            !matches!(self, Self::Handoff(_)) && self.counter_pid().is_none(),
+            "display source requires its original reader"
         );
         if let Self::Turn(turn) = self {
             return turn.subscribe(home, cur, ev);
@@ -360,8 +451,17 @@ impl Source {
         Ok(())
     }
     pub fn snapshot(&self, home: &Path, after: Option<i64>) -> Result<Cursor> {
-        if let Self::WebBadge(rule) = self {
-            return crate::process::snapshot(rule.pid);
+        if let Self::Arrival(rule) = self {
+            return rule.snapshot();
+        }
+        if let Self::AppAlert(alert) = self {
+            return alert.snapshot(home);
+        }
+        if let Self::Whatsapp { chat_key } = self {
+            return crate::whatsapp::snapshot(home, chat_key, after);
+        }
+        if let Some(pid) = self.counter_pid() {
+            return crate::process::snapshot(pid);
         }
         if let Self::Handoff(rule) = self {
             return crate::process::snapshot(rule.pid);
@@ -419,7 +519,9 @@ impl Source {
     /// The listener must hold the candidate in memory until its quiet deadline.
     pub fn check(&self, home: &Path, cur: &mut Cursor, since: i64, emitted: bool) -> Result<bool> {
         match self {
-            Self::Signal { .. } => Ok(emitted),
+            Self::Signal { .. } | Self::CheckIn { .. } | Self::AgyUsage { .. } => Ok(emitted),
+            Self::AppAlert(alert) => alert.check(home, cur, since),
+            Self::Whatsapp { chat_key } => crate::whatsapp::check(home, chat_key, cur, since),
             Self::Turn(turn) => turn.check(home, cur),
             Self::Process { pid } => crate::process::departed(*pid, cur),
             Self::CodexUsage { thread, percent } => {

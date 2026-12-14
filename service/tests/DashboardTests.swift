@@ -1,0 +1,224 @@
+// Separate executable. The shipping bundle has no fixture, output or test flags.
+import AppKit
+
+@main
+enum DashboardTests {
+    private static func require(_ ok: @autoclosure () -> Bool, _ message: String) {
+        if !ok() {
+            FileHandle.standardError.write(Data((message+"\n").utf8))
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    static func sample(checkIn: Bool = false) throws -> Snapshot {
+        let now = CalendarText.now
+        func row(_ n: Int, _ source: String, _ phase: String, _ name: String?,
+                 target: String = "codex", issue: String? = nil, deadline: Int64? = nil,
+                 action: String? = nil, age: Int64 = 240) -> [String:Any] {
+            var entry: [String:Any] = [
+                "id":String(format:"%08x-034a-43a3-a492-000000000001",n*25316231),
+                "generation":n % 3+1,"source":source,"target":target,
+                "phase":phase,"since":now-1200,"changed":now-age,"at":now-age,
+                "skipped":n == 2 ? 4 : 0
+            ]
+            entry["name"] = name
+            entry["issue"] = issue
+            entry["until"] = deadline
+            entry["action"] = action
+            entry["can_stop"] = action == nil && ["armed","needs_host"].contains(phase)
+            if source == "turn" { entry["harness"] = "claude" }
+            if source == "artifact" { entry["stop_after"] = 3 }
+            if source == "check_in" {
+                entry["can_check_in"] = true
+                entry["stop_after"] = 1
+            }
+            return entry
+        }
+        let active = [
+            row(1,"whatsapp","armed","project-feedback",deadline:now+6000),
+            row(2,"mail_set","armed","registration-confirmation",target:"hermes"),
+            row(3,"turn","armed","review",target:"agy",deadline:now+32000),
+            row(4,"artifact","armed","final-export",target:"wait"),
+            row(5,"mail","needs_host","travel-updates",issue:"mail_access"),
+            row(6,checkIn ? "check_in" : "handoff","armed","login",deadline:now+(checkIn ? 1800 : 72000)),
+            row(7,"web_badge","armed","support-inbox"),
+            row(8,"signal","armed","nightly-build",target:"wait")
+        ]
+        let recent = [
+            row(9,"signal","matched",nil,target:"wait",action:"finished"),
+            row(10,"telegram_alert","queued","support-review",age:300),
+            row(11,"turn","failed",nil,target:"agy",age:900),
+            row(12,"mail","expired",nil,age:1050),
+            row(13,"mail_set","resumed",nil,action:"rearmed",age:1800),
+            row(14,"artifact","armed",nil,target:"wait",action:"stopped",age:84000)
+        ]
+        let root: [String:Any] = ["active":active, "recent":recent,"schema":1,"version":"test",
+                                  "listener":true,"history":"enabled","capacity":100,"quarantined":0]
+        return try Snapshot.decode(JSONSerialization.data(withJSONObject:root))
+    }
+
+    private static func model() throws {
+        let snapshot = try sample()
+        let now = CalendarText.now
+        let active = snapshot.watches(.active,now:now)
+        require(active.count == 8 && active.first?.issue == "mail_access","priority")
+        require(active.allSatisfy(\.stoppable) && !snapshot.recent.contains(where:\.stoppable),"stop scope")
+        require(!active.contains { $0.allowsCheckIn(now) }, "no manual override for other sources")
+        let manual = try sample(checkIn:true).active.filter { $0.allowsCheckIn(now) }
+        require(manual.count == 1 && manual[0].source == "check_in", "only check-ins")
+        require(!manual[0].allowsCheckIn(now+8000), "check-in expired")
+        require(!NamePrivacy.visible(hidden:nil,window:true),"private by default")
+        require(!NamePrivacy.visible(hidden:false,window:false),"anonymous menu bar")
+        require(NamePrivacy.visible(hidden:false,window:true),"explicit case labels")
+        require(active[1].matches("project feedback") && active[1].matches("PROJECT-FEEDBACK"),"search")
+        require(active[2].origin == "Claude Code" && active[2].destination == "Antigravity","route")
+        require(snapshot.watches(.attention,now:now).count == 2,"review")
+        require(snapshot.watches(.attention,now:now+602).count == 3,"unconfirmed delivery")
+        require(snapshot.watches(.attention,now:now+6001).count == 4,"deadline")
+        require(snapshot.saved == 3 && snapshot.nextChange(after:now) != nil,"history")
+        let anon = snapshot.anonymous()
+        require((anon.active+anon.recent).allSatisfy { $0.name == nil && !$0.matches("feedback") },"privacy")
+        require(CalendarText.format(0) == "—","no epoch display")
+        require((try? Snapshot.decode(Data("{}".utf8))) == nil,"closed schema")
+        print("Dashboard model passed")
+    }
+
+    private static func monitor(home: URL) throws {
+        let cli = DashboardCLI(home:home)
+        let initial = try cli.load(names:false)
+        require(initial.history == "enabled","temporary installation required")
+        var seen: [String] = []
+        let monitor = Monitor(home:home) { result in
+            switch result {
+            case let .success(snapshot): seen.append(snapshot.history)
+            case .failure: seen.append("error")
+            }
+        }
+        defer { monitor.stop() }
+        func waitUntil(_ value: String) {
+            let end = Date().addingTimeInterval(7)
+            while seen.last != value && Date() < end {
+                RunLoop.current.run(until:Date().addingTimeInterval(0.04))
+            }
+            require(seen.last == value,"missing directory event")
+        }
+        monitor.refresh(names:true)
+        waitUntil("enabled")
+        try cli.change(.pause)
+        waitUntil("paused")
+        try cli.change(.enable)
+        waitUntil("enabled")
+        for _ in 0..<25 { monitor.refresh(names:false) }
+        RunLoop.current.run(until:Date().addingTimeInterval(1.3))
+        require(seen.count < 10 && !seen.contains("error"),"unbounded refresh loop")
+        let count = seen.count
+        RunLoop.current.run(until:Date().addingTimeInterval(0.7))
+        require(seen.count == count,"unexpected idle work")
+        monitor.stop()
+        try cli.change(.pause)
+        RunLoop.current.run(until:Date().addingTimeInterval(0.4))
+        require(seen.count == count,"event after closure")
+        try cli.change(.enable)
+        print("Live snapshot, directory updates, coalescing, idle and stop passed")
+        try safeStop(home:home)
+    }
+
+    private static func safeStop(home:URL) throws {
+        let cli = DashboardCLI(home:home)
+        let id = UUID().uuidString.lowercased()
+        let file = cli.root.appendingPathComponent("pending").appendingPathComponent(id)
+        let record:[String:Any] = ["id":id,"target":"wait","session":"","cwd":home.path,
+           "source":["kind":"signal","name":"test"],"cursor":["position":0,"binding":"","stamp":""] as [String:Any],
+           "since":1,"changed":1,"generation":3,"phase":"needs_host","emitted":false,
+           "worker":1,"attempts":1,"retry":0]
+        try JSONSerialization.data(withJSONObject:record).write(to:file,options:.withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+        let watch = try cli.load(names:false).active.first { $0.id == id }
+        guard let watch, watch.stoppable else { throw DashboardError.failed }
+        try cli.stopPending(watch)
+        let after = try cli.load(names:false)
+        require(after.active.isEmpty && after.recent.first?.action == "stopped","guarded stop")
+        require(after.recent.first?.stoppable == false,"no action on history")
+        print("Generation-bound stop and confirmation passed")
+    }
+
+    private static func bitmap(_ view: NSView, _ name: String, _ dir: URL) throws {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { fatalError("bitmap") }
+        view.cacheDisplay(in:view.bounds,to:rep)
+        let data = rep.representation(using:.png,properties:[:])!
+        require(data.count > 3200,"empty bitmap")
+        try data.write(to:dir.appendingPathComponent(name+".png"))
+    }
+
+    private static func views(dir: URL, icon: URL) throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let state = try sample()
+        let board = Dashboard(icon:NSImage(contentsOf:icon))
+        let window = NSWindow(contentRect:board.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed = false
+        window.contentView = board
+        window.appearance = NSAppearance(named:.aqua)
+        board.apply(state,failed:false,names:true,menu:false,updated:CalendarText.now)
+        require(board.visible.count == 8,"active rows")
+        try bitmap(board,"active",dir)
+        let detail = Detail(board.visible[0],now:CalendarText.now)
+        let sheet = NSWindow(contentRect:detail.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
+        sheet.isReleasedWhenClosed = false
+        sheet.contentView = detail
+        sheet.appearance = window.appearance
+        try bitmap(detail,"detail",dir)
+        var requested = false
+        detail.onStop = { requested = true }
+        let stop = detail.subviews.compactMap { $0 as? NSButton }.first { $0.title.hasSuffix("…") }
+        stop?.performClick(nil)
+        require(requested,"request stop confirmation")
+        let manual = try sample(checkIn:true).active.first { $0.source == "check_in" }!
+        let recheck = Detail(manual,now:CalendarText.now)
+        var asked = false
+        recheck.onCheckIn = { asked = true }
+        sheet.setContentSize(recheck.frame.size)
+        sheet.contentView = recheck
+        try bitmap(recheck,"check-in",dir)
+        let selector = NSSelectorFromString("checkIn")
+        recheck.subviews.compactMap { $0 as? NSButton }.first { $0.action == selector }?.performClick(nil)
+        require(asked,"request check-in confirmation")
+        let stale = Detail(manual,now:CalendarText.now,allowStop:false)
+        require(!stale.subviews.compactMap { $0 as? NSButton }.contains { $0.action == selector },"no stale recheck")
+        let resultDetail = Detail(state.recent[0],now:CalendarText.now)
+        require(!resultDetail.subviews.compactMap { $0 as? NSButton }.contains { $0.title.hasSuffix("…") },
+                "no result stop button")
+        board.choose(.attention)
+        require(board.visible.count == 2,"review rows")
+        try bitmap(board,"attention",dir)
+        board.choose(.history)
+        window.appearance = NSAppearance(named:.darkAqua)
+        board.apply(state,failed:false,names:false,menu:true,updated:CalendarText.now)
+        require(board.visible.count == 6 && board.visible.allSatisfy { $0.name == nil },"history and privacy")
+        try bitmap(board,"history",dir)
+        window.setContentSize(Dashboard.minimumSize)
+        board.choose(.active)
+        try bitmap(board,"private",dir)
+        board.apply(nil,failed:true,names:false,menu:false,updated:nil)
+        try bitmap(board,"offline",dir)
+        sheet.close()
+        window.close()
+        print("AppKit views passed")
+    }
+
+    static func main() throws {
+        try model()
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["AW_TEST_HOME"] {
+            let home = URL(fileURLWithPath:path, isDirectory:true)
+            require(FileManager.default.fileExists(atPath:home.appendingPathComponent(".dashboard-fixture").path),
+                    "isolated fixture missing")
+            try monitor(home:home)
+        }
+        if let dir = env["AW_RENDER_DIR"], let icon = env["AW_TEST_ICON"] {
+            try views(dir: URL(fileURLWithPath:dir),icon:URL(fileURLWithPath:icon))
+        }
+    }
+}

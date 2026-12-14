@@ -14,8 +14,10 @@ package="$scratch/source bundle"
 bin="$package/service/packaging/skill.sh"
 mkdir -p "$HOME" "$package/service/packaging"
 cp "$project/packaging/skill.sh" "$bin"
+real_package=no
 if [ -f "$project/../SKILL.md" ] && grep -Fxq 'name: agent-wake' "$project/../SKILL.md";then
   cp "$project/../SKILL.md" "$package/SKILL.md"
+  real_package=yes
 else
   printf '%s\n' '---' 'name: agent-wake' 'description: Local test' '---' '<!-- agent-wake:skill-event-v1 -->' > "$package/SKILL.md"
 fi
@@ -34,6 +36,7 @@ for client in codex agy hermes claude;do
   dir="$HOME/$base/skills/agent-wake"
   skill="$dir/SKILL.md"
   sh "$bin" "$client" uninstall >/dev/null
+  fail "$client" upgrade
   test ! -e "$dir"
   sh "$bin" "$client" install >/dev/null
   sh "$bin" "$client" check
@@ -41,6 +44,15 @@ for client in codex agy hermes claude;do
   test -f "$skill" && test ! -L "$skill" && test ! -L "$dir"
   test "$(stat -f '%Lp:%l' "$skill")" = '600:1'
   cmp "$package/SKILL.md" "$skill"
+  if [ "$real_package" = yes ];then
+    sh "$bin" "$client" upgrade > "$scratch/receipt"
+    test "$(plutil -extract modified raw "$scratch/receipt")" = 0
+    fail "$client" upgrade --only other
+    echo 'source changed' >> "$package/SKILL.md"
+    fail "$client" upgrade
+    cp "$project/../SKILL.md" "$package/SKILL.md"
+    cmp "$package/SKILL.md" "$skill"
+  fi
   if [ "$client" = codex ];then
     # This disposable account is deliberately not registered with launchd.
     "$target/release/agent-wake" doctor >"$scratch/state" 2>/dev/null || :
@@ -48,9 +60,11 @@ for client in codex agy hermes claude;do
   fi
   ln "$skill" "$scratch/other"
   fail "$client" uninstall
+  fail "$client" upgrade
   rm "$scratch/other"
   echo 'owner edits' >>"$skill"
   fail "$client" install
+  fail "$client" upgrade
   fail "$client" check
   fail "$client" uninstall
   grep -Fxq 'owner edits' "$skill"
@@ -63,6 +77,7 @@ for client in codex agy hermes claude;do
   rmdir "$dir"
   ln -s "$scratch" "$dir"
   fail "$client" install
+  fail "$client" upgrade
   fail "$client" uninstall
   test ! -e "$scratch/SKILL.md"
   rm "$dir"

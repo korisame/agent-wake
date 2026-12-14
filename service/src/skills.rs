@@ -48,6 +48,8 @@ enum Operation {
     Check,
     /// Remove only intact blocks written by this version.
     Remove,
+    /// Upgrade a pristine core skill. Run via packaging/skill.sh from the reviewed source.
+    Upgrade,
 }
 
 #[derive(Debug, Args)]
@@ -167,14 +169,22 @@ fn core_ready(home: &Path, client: Client) -> bool {
     })
 }
 fn block(r: Route, it: bool, eol: &str) -> String {
+    wrap(r, it, eol, &r.advice(it))
+}
+fn wrap(r: Route, it: bool, eol: &str, body: &str) -> String {
     let language = if it { "it" } else { "en" };
     format!(
-        "{START} v1 {} {language} -->{eol}{}{eol}{END}{eol}{eol}",
+        "{START} v1 {} {language} -->{eol}{body}{eol}{END}{eol}{eol}",
         r.tag(),
-        r.advice(it)
     )
 }
-fn parse_block(s: &str) -> Result<Option<(Route, bool, String)>> {
+struct Installed {
+    route: Route,
+    it: bool,
+    original: String,
+    outdated: bool,
+}
+fn parse_block(s: &str) -> Result<Option<Installed>> {
     if !s.contains("agent-wake:link") {
         return Ok(None);
     }
@@ -191,21 +201,24 @@ fn parse_block(s: &str) -> Result<Option<(Route, bool, String)>> {
         .context("unknown link version")?;
     let (kind, lang) = rest.split_once(' ').context("missing language")?;
     let r = Route::from_str(kind, false).map_err(|_| anyhow::anyhow!("unknown route"))?;
-    let expected = block(
-        r,
-        lang == "it",
-        if s[i..].starts_with(&format!("{first}\r\n")) {
-            "\r\n"
-        } else {
-            "\n"
-        },
-    );
-    ensure!(s[i..].starts_with(&expected), "edited block");
-    Ok(Some((
-        r,
-        lang == "it",
-        format!("{}{}", &s[..i], &s[i + expected.len()..]),
-    )))
+    let eol = if s[i..].starts_with(&format!("{first}\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let it = lang == "it";
+    let mut expected = block(r, it, eol);
+    let outdated = !s[i..].starts_with(&expected);
+    if outdated {
+        expected = wrap(r, it, eol, &r.previous(it).context("edited block")?);
+        ensure!(s[i..].starts_with(&expected), "edited block");
+    }
+    Ok(Some(Installed {
+        route: r,
+        it,
+        original: format!("{}{}", &s[..i], &s[i + expected.len()..]),
+        outdated,
+    }))
 }
 fn parts(s: &str) -> Option<(&str, &str)> {
     let mut lines = s.split_inclusive('\n');
@@ -278,7 +291,9 @@ fn analyze(key: &str, folder: &Path, opts: &Options, s: String, protected: bool)
         }
         Ok(v) => v,
     };
-    let clean = installed.as_ref().map_or(s.as_str(), |v| v.2.as_str());
+    let clean = installed
+        .as_ref()
+        .map_or(s.as_str(), |v| v.original.as_str());
     let Some((head, body)) = parts(clean) else {
         return Ok(Item::report(
             key,
@@ -299,7 +314,13 @@ fn analyze(key: &str, folder: &Path, opts: &Options, s: String, protected: bool)
     }
     let removal = opts.action == Operation::Remove;
     let selector = !opts.only.is_empty();
-    if let Some((r, it, original)) = installed {
+    if let Some(Installed {
+        route: r,
+        it,
+        original,
+        outdated,
+    }) = installed
+    {
         let target = opts.route.unwrap_or(r);
         let mut item = Item::report(key, Status::Linked, "Verified managed guidance");
         item.route = Some(r);
@@ -309,9 +330,13 @@ fn analyze(key: &str, folder: &Path, opts: &Options, s: String, protected: bool)
                 before: s,
                 after: original,
             });
-        } else if r != target {
+        } else if r != target || outdated {
             item.status = Status::Ready;
-            item.reason = "Update the explicitly selected route";
+            item.reason = if r != target {
+                "Update the explicitly selected route"
+            } else {
+                "Refresh an unmodified managed link"
+            };
             item.route = Some(target);
             item.instruction = Some(target.advice(it));
             item.edit = Some(Change {
@@ -358,7 +383,7 @@ fn analyze(key: &str, folder: &Path, opts: &Options, s: String, protected: bool)
     if status == Status::Ready && !removal {
         let after = insert(&s, chosen, it)?;
         ensure!(
-            parse_block(&after)?.is_some_and(|p| p.2 == s),
+            parse_block(&after)?.is_some_and(|p| p.original == s),
             "block round-trip failed"
         );
         if after.len() > file::LIMIT as usize {
@@ -495,12 +520,61 @@ impl Scan<'_> {
         Ok(())
     }
 }
+// The first hash is the reviewed core shipped with this build. Other hashes
+// name pristine earlier revisions. Never overwrite a customized core or use
+// a Markdown file from a different checkout than the reviewed binary.
+fn upgrade_core(home: &Path, client: Client) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let digest = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
+    let mut hashes = include_str!("../packaging/skill-revisions.txt").lines();
+    let release = file::text(&std::env::current_dir()?.join("SKILL.md"))?;
+    ensure!(
+        hashes.next() == Some(digest(&release).as_str()),
+        "core skill and build differ, verify the source package"
+    );
+    let root = home.join(client.roots()[0].1);
+    let folder = root.join("agent-wake");
+    ensure!(checked_dir(home, &folder)?, "install the core skill first");
+    ensure!(
+        !entry_present(&folder.join(".git"))?
+            && (client != Client::Hermes || !vendor_skills(&root)?.contains("agent-wake")),
+        "preserving an independently managed core skill"
+    );
+    let installed = folder.join("SKILL.md");
+    let current = file::text(&installed)?;
+    let changed = current != release;
+    if changed {
+        let earlier = digest(&current);
+        ensure!(
+            hashes.any(|s| s == earlier),
+            "preserving an unknown or customized core skill. Compare and merge it manually"
+        );
+        file::replace(&folder, &current, &release)?;
+    }
+    ensure!(
+        file::text(&installed)? == release,
+        "verify the installed core"
+    );
+    output!(
+        "{}",
+        serde_json::json!({"action":"upgrade","client":client,"modified":usize::from(changed),"ok":true})
+    );
+    Ok(())
+}
+
 pub fn run(home: &Path, opts: &Options) -> Result<()> {
     ensure!(
         !opts.table || opts.action == Operation::Plan,
         "--table is for plan only"
     );
     file::directory(home)?;
+    if opts.action == Operation::Upgrade {
+        ensure!(
+            opts.only.is_empty() && opts.route.is_none(),
+            "core upgrade takes no skill selection"
+        );
+        return upgrade_core(home, opts.client);
+    }
     ensure!(
         !matches!(opts.action, Operation::Remove) || opts.route.is_none(),
         "remove does not take a route"
@@ -649,4 +723,30 @@ fn commit(home: &Path, changes: &[(&String, &Change)]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod migration {
+    use super::*;
+    #[test]
+    fn previously_managed_links_upgrade_exactly_and_preserve_other_edits() -> Result<()> {
+        for route in [Route::Chat, Route::Mail, Route::Job, Route::Download] {
+            for it in [false, true] {
+                for eol in ["\r\n", "\n"] {
+                    let original = format!(
+                        "---{eol}name: sample{eol}description: local guide{eol}---{eol}# Local{eol}User notes.{eol}"
+                    );
+                    let current = insert(&original, route, it)?;
+                    let old = route.previous(it).unwrap();
+                    let before = current.replace(&route.advice(it), &old);
+                    let parsed = parse_block(&before)?.unwrap();
+                    ensure!(parsed.outdated && parsed.original == original);
+                    let upgraded = insert(&parsed.original, route, it)?;
+                    ensure!(upgraded == current && !parse_block(&upgraded)?.unwrap().outdated);
+                    ensure!(parse_block(&before.replace(&old, &format!("{old}!"))).is_err());
+                }
+            }
+        }
+        Ok(())
+    }
 }

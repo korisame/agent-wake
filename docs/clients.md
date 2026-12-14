@@ -6,7 +6,7 @@ A **source** tells Agent Wake what to observe. A **target** determines who recei
 | --- | --- | --- | --- |
 | Codex CLI 0.177.1 and desktop | Live | Live MCP | Live tool-result path and desktop queue. The desktop can still display native work indicators |
 | Antigravity CLI 1.5.30 | Live | Live MCP | Live on two model families. The conversation shows `Agent Wake` |
-| Hermes 0.23.0 | Live | Live MCP | Live, dedicated local oneshot. The conversation shows `Agent Wake` |
+| Hermes 0.23.0 | Live | Live MCP | Dedicated local oneshot. One included provider tested live, alternate profile and provider contracts tested offline. The conversation shows `Agent Wake` |
 | Claude Code 2.1.245 | Live local transcript | Live stdio discovery and tool call with a test backend | No direct adapter or inference backend in this project |
 | Antigravity desktop 2.40.0 | Live, two generations in the same conversation | Depends on the host | No direct adapter |
 | Antigravity IDE | Parser fixture | Depends on the host | No direct adapter |
@@ -74,7 +74,7 @@ In a **new disposable workspace**, create a private project setting. If a settin
 
 For an explicitly approved noninteractive invocation, an exact allow rule for `mcp(agent_wake/wait_for_event)` can be scoped to that invocation. Preserve all unrelated restrictions. Check tool completion as well as overall status. A headless response can report success alongside denied tool actions. See [MCP configuration](https://antigravity.google/docs/mcp/?tab=cli), [permissions](https://antigravity.google/docs/permissions/?tab=cli) and [credit settings](https://antigravity.google/docs/cli/credits/).
 
-### Hermes
+### Direct Hermes delivery
 
 ```sh
 agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config hermes
@@ -132,9 +132,29 @@ A temporary private workspace contains instructions, event metadata and, if sele
 
 ### Hermes
 
-Use a dedicated local session created with `hermes --safe-mode --provider openai-codex --model "$model" --toolsets todo --usage-file "$private/usage.json" -z "$instructions"`. Set a clear rule for a future `Agent Wake` message. Verify `session_id`, provider and included billing. Run `agent-wake watch --target hermes --session "$sid" signal "$name"` in the same working directory. The client must be at `~/.local/bin/hermes`.
+**Any provider in an active client.** Use `listen` or `--target wait` with the [scoped MCP tool](#hermes) from your existing profile. Agent Wake does not choose a model, manage credentials or start a new Hermes turn on this path. To observe a separate local session, supply `turn --harness hermes --from-session "$sid" --from-profile "$profile"`. The default profile is `default`. These choices also work when direct delivery cannot validate the billing route.
 
-The adapter checks a local unarchived oneshot, model, subscription metadata and workspace before and after the call. It verifies a new trigger, a persisted final answer and a matching usage receipt. Interrupted or failed turns have a short suffix. The caller must handle and close the event. No private brief, chat forwarding or external toolsets are enabled by this adapter.
+**Direct text delivery.** Use a dedicated local, unarchived `oneshot` session. In your existing Hermes configuration, choose a named native provider and model, confirm the billing policy and set a clear rule for a future `Agent Wake` message. The [Hermes CLI](https://hermesagent.com/docs/reference/cli-commands) must be at `~/.local/bin/hermes`. Obtain the exact session ID from a completed turn's private usage receipt. Check it from the original working directory. The check reads local records and starts no turn.
+
+```sh
+agent-wake hermes-check --session "$sid" --hermes-profile "$profile" \
+  --hermes-provider "$provider"
+```
+
+Only after approval of the destination, register in that same directory.
+
+```sh
+agent-wake watch --target hermes --session "$sid" --hermes-profile "$profile" \
+  --hermes-provider "$provider" --until "$deadline" signal "$name"
+```
+
+Omitting the profile selects the root `~/.hermes` profile. A named profile must be a real local directory under `~/.hermes/profiles/`. The provider option is an assertion about the session. It cannot switch that session to another provider.
+
+By default the recorded billing mode and cost must both indicate an included subscription. A provider with a metered or unknown cost requires both an exact `--hermes-provider` and an explicit `--hermes-allow-metered` on the preflight and registration. **That option can incur charges on every delivery.** Do not use it to work around missing authorization. Automatic, custom and local routing labels are unsupported for direct delivery. The tested `openai-codex` route additionally requires its expected endpoint and included billing, even with that flag.
+
+The adapter pins the profile, session instance, workspace, provider, model, endpoint and billing metadata. It calls the original CLI with safe mode and the `todo` toolset and checks for a new trigger, a persisted final answer and a matching usage receipt. Interrupted or failed turns have a short suffix. The caller handles rearm or finish. A mismatch before dispatch blocks delivery. A mismatch afterward can leave an uncertain event. Inspect the original session before any retry.
+
+Local records describe an earlier call. They cannot guarantee the current provider account, price or absence of client-side fallback. Verify the active account and provider settings in Hermes yourself. Changing accounts under an identical route may be invisible. Use [Hermes MCP](https://hermesagent.com/docs/user-guide/features/mcp) when a gateway, a custom endpoint or a different billing policy makes the direct path unsuitable.
 
 ## Account boundaries
 

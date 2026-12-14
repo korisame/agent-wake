@@ -31,14 +31,10 @@ impl Route {
             Self::Handoff => "handoff",
         }
     }
-    pub fn advice(self, it: bool) -> String {
+    /// Recognize the precise original guidance during an opt-in upgrade.
+    /// A user edit, even inside an older block, is never auto-replaced.
+    pub fn previous(self, it: bool) -> Option<String> {
         let body = match (self, it) {
-            (Self::Handoff, false) => {
-                "Leave manual login, CAPTCHA and email confirmation to the person. Before asking, use `handoff-check` and a one-shot `handoff` only with a known origin and a new public control in the original tab. Respect browser takeover. On return use `handoff-verify` and check the account and task on the official site. Never collect codes or credentials. For a later decision use a reliable notice instead."
-            }
-            (Self::Handoff, true) => {
-                "Lascia alla persona login manuale, CAPTCHA e conferma email. Prima di avvisarla usa `handoff-check` e un solo `handoff` se conosci origine e nuovo controllo pubblico nella scheda iniziale. Rispetta la presa di controllo del browser. Al rientro usa `handoff-verify` e verifica account e pratica sul sito ufficiale. Non raccogliere codici o credenziali. Per una decisione successiva usa un avviso affidabile."
-            }
             (Self::Chat, false) => {
                 "For a reply that can unblock the task, verify the synced Beeper account, room and sender. Include WhatsApp or Instagram only when that conversation syncs. Before an authorized send, mark the cursor. After confirming delivery, check for immediate replies and use `--after`. Check unsynced requests separately."
             }
@@ -50,6 +46,42 @@ impl Route {
             }
             (Self::Mail, true) => {
                 "Per una risposta attesa in Apple Mail verifica account, cartelle di arrivo e mittente o conversazione. Salva il cursore prima di un invio autorizzato. Dopo la conferma controlla le risposte immediate e usa `mail` o `mail-set` con `--after`. Ignora le ricevute automatiche se non richieste."
+            }
+            (Self::Job, false) => {
+                "For a long build, render or background job, arm `signal` before starting. Persist the real outcome, then `emit --ending` on success, failure or interruption. For existing work consider `process` or a final `artifact`. Verify exit status and output. Keep timeouts, progress guards and GPU cleanup. Skip short synchronous work."
+            }
+            (Self::Job, true) => {
+                "Per build, render o lavori lunghi registra `signal` prima di avviare. Salva l’esito reale e usa `emit --ending` anche in caso di errore o interruzione. Per lavori già avviati valuta `process` o un `artifact` finale. Verifica esito e file. Conserva limiti, controlli di avanzamento e spegnimento della GPU. Escludi i comandi sincroni brevi."
+            }
+            (Self::Download, false) => {
+                "For a pending download or export, watch the known final path with `artifact`. Use a trusted byte count or SHA-256 when available. Confirm the actual contents before closing. A stable file may still be partial. For a remote queue without a local file, require a reliable completion source."
+            }
+            (Self::Download, true) => {
+                "Per uno scaricamento o un’esportazione in corso usa `artifact` sul percorso finale noto. Se disponibili, specifica byte o SHA-256 attendibili. Controlla il contenuto prima di chiudere. Un file stabile può essere parziale. Per una coda remota senza file locale serve una fonte di completamento affidabile."
+            }
+            _ => return None,
+        };
+        Some(Self::render(it, body))
+    }
+    pub fn advice(self, it: bool) -> String {
+        let body = match (self, it) {
+            (Self::Handoff, false) => {
+                "Leave manual login, CAPTCHA and email confirmation to the person. Before asking, use `handoff-check` and a one-shot `handoff` only with a known origin and a new public control in the original tab. Respect browser takeover. On return use `handoff-verify` and check the account and task on the official site. Never collect codes or credentials. For a later decision use a reliable notice instead."
+            }
+            (Self::Handoff, true) => {
+                "Lascia alla persona login manuale, CAPTCHA e conferma email. Prima di avvisarla usa `handoff-check` e un solo `handoff` se conosci origine e nuovo controllo pubblico nella scheda iniziale. Rispetta la presa di controllo del browser. Al rientro usa `handoff-verify` e verifica account e pratica sul sito ufficiale. Non raccogliere codici o credenziali. Per una decisione successiva usa un avviso affidabile."
+            }
+            (Self::Chat, false) => {
+                "Verify the account and sender. Use `whatsapp` for a direct Mac chat or `beeper` for a synced room. Mark before an authorized send, confirm delivery, check immediate replies and use `--after`. Instagram web and Telegram app counters or `app-alert` only prompt review. Verify the actual conversation and check separate request queues."
+            }
+            (Self::Chat, true) => {
+                "Verifica account e mittente. Usa `whatsapp` per una chat diretta su Mac o `beeper` per una chat sincronizzata. Salva il cursore prima di un invio autorizzato, conferma l’invio, controlla le risposte immediate e usa `--after`. I contatori di Instagram web e Telegram o `app-alert` indicano solo quando ricontrollare. Verifica chat e richieste separate."
+            }
+            (Self::Mail, false) => {
+                "For an expected reply in Apple Mail, including a synced Exchange mailbox, verify the account, folders and sender or thread. Mark before an authorized send, confirm delivery, check immediate replies and use `mail` or `mail-set` with `--after`. Outlook app alerts only prompt review. Ignore routine receipts unless requested."
+            }
+            (Self::Mail, true) => {
+                "In Apple Mail, anche con Exchange sincronizzato, verifica account, cartelle e mittente o conversazione. Salva il cursore prima di un invio autorizzato, conferma l’invio, controlla le risposte immediate e usa `mail` o `mail-set` con `--after`. Un avviso di Outlook richiede verifica. Ignora le ricevute automatiche se non richieste."
             }
             (Self::Reply, false) => {
                 "For a concrete expected reply use a verified synced conversation or mailbox. Mark each relevant cursor before any authorized send, confirm delivery, check for immediate replies and use `--after`. For alternatives use `await-set --mode any` with one caller. Close redundant waits once resolved."
@@ -64,16 +96,16 @@ impl Route {
                 "Per una pratica in esame controlla prima il servizio ufficiale. Se invia un avviso affidabile, limita `mail` a cartella, mittente e pratica verificati, oppure usa un segnale di fine attendibile. L’avviso serve a ricontrollare lo stato ufficiale. Ricezione e silenzio non provano l’approvazione. Una pagina web da sola non emette eventi locali."
             }
             (Self::Job, false) => {
-                "For a long build, render or background job, arm `signal` before starting. Persist the real outcome, then `emit --ending` on success, failure or interruption. For existing work consider `process` or a final `artifact`. Verify exit status and output. Keep timeouts, progress guards and GPU cleanup. Skip short synchronous work."
+                "For a long build, render or background job, arm `signal` first. Persist the outcome, then report `emit --exit-code` or a verified `--ending`. For running work consider `process` or `artifact`. Check the real result. Preserve timeouts, progress guards and GPU cleanup. Skip short synchronous commands."
             }
             (Self::Job, true) => {
-                "Per build, render o lavori lunghi registra `signal` prima di avviare. Salva l’esito reale e usa `emit --ending` anche in caso di errore o interruzione. Per lavori già avviati valuta `process` o un `artifact` finale. Verifica esito e file. Conserva limiti, controlli di avanzamento e spegnimento della GPU. Escludi i comandi sincroni brevi."
+                "Per build, render o lavori lunghi registra prima `signal`. Salva il risultato e usa `emit --exit-code` o un `--ending` verificato. Per lavori già avviati valuta `process` o `artifact`. Verifica l’esito reale. Mantieni scadenze, controlli di avanzamento e rilascio della GPU. Escludi i comandi sincroni brevi."
             }
             (Self::Download, false) => {
-                "For a pending download or export, watch the known final path with `artifact`. Use a trusted byte count or SHA-256 when available. Confirm the actual contents before closing. A stable file may still be partial. For a remote queue without a local file, require a reliable completion source."
+                "For a download or export, choose `artifact` for an exact final path, with a trusted size or SHA-256 when possible. For a variable filename use `arrival` in a dedicated folder with a narrow selector. Check the contents. A stable file may still be incomplete. A remote job needs its own reliable completion event."
             }
             (Self::Download, true) => {
-                "Per uno scaricamento o un’esportazione in corso usa `artifact` sul percorso finale noto. Se disponibili, specifica byte o SHA-256 attendibili. Controlla il contenuto prima di chiudere. Un file stabile può essere parziale. Per una coda remota senza file locale serve una fonte di completamento affidabile."
+                "Per download o esportazioni usa `artifact` sul percorso finale noto, con byte o SHA-256 affidabili quando possibile. Con nome variabile usa `arrival` in una cartella dedicata con filtro preciso. Verifica il contenuto. Un file stabile può essere parziale. Per un lavoro remoto serve un evento di fine attendibile."
             }
             (Self::Turn, false) => {
                 "For an authorized task already running in another supported local session, bind `turn` to the exact client and session. Check the final state and actual output, including failures or interruptions. Keep native completion notifications if sufficient. Never start another agent or send instructions to create a trigger."
@@ -88,6 +120,9 @@ impl Route {
                 "Per una consegna attesa usa `artifact` sul percorso finale stabile o `signal` per un produttore controllato. Se deve rispondere qualcuno, salva prima il cursore della chat o casella sincronizzata corretta. Dopo una richiesta autorizzata e verificata usa `--after`, poi controlla l’allegato o l’approvazione effettiva."
             }
         };
+        Self::render(it, body)
+    }
+    fn render(it: bool, body: &str) -> String {
         if it {
             format!(
                 "**Attese su evento.** Su macOS, se l’attesa è autorizzata e la fonte è affidabile, consulta la skill `agent-wake` nella sessione di origine. {body} Verifica la registrazione, evita timer duplicati, rispetta orari e permessi. Ricontrolla alla fonte e chiudi la generazione al risultato."
@@ -209,7 +244,7 @@ fn match_route(purpose: &str) -> Proposal {
             .any(|p| purpose.contains(&format!(" {p} ")))
     };
     let chat = any(
-        "beeper|whatsapp|instagram dm|instagram dms|direct messages|messaggi diretti|chat replies|instagram messages|messaggi instagram",
+        "beeper|whatsapp|telegram|instagram dm|instagram dms|direct messages|messaggi diretti|chat replies|instagram messages|messaggi instagram",
     );
     let mail = any("mail|email|emails|e mail|posta|mailbox|inbox|casella|outlook|gmail");
     let waiting = any(

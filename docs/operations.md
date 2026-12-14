@@ -40,11 +40,19 @@ Antigravity can discover a link but its sandbox may deny the linked file. Use a 
 
 If other personal skills also wait for work, preview [skill links](skill-links.md) with `sh packaging/skill.sh codex plan --table`. The separate `install-linked` action opts in. Run `check-links` after a skill update. Before uninstalling the core, run `sh packaging/skill.sh codex unlink` to remove its intact managed links. Shared aliases can affect more than one client.
 
+## Optional dashboard and foreground use
+
+The [dashboard](dashboard.md) is a separate local application. From `service/` install it with `sh packaging/dashboard.sh install`. Quit it before an update. The window and optional status item can both be absent while the service handles registered watches. A one-time [foreground wait](recipes.md#wait-in-a-terminal) needs no installation and appears in neither the service nor the dashboard.
+
+`agent-wake doctor --service-only --wait 30` checks registration, current login, configured hooks, quarantine and active reader health. In this mode `ok` follows `service_ready`, while `all_ok` preserves the full verdict and the report keeps earlier failure and unhandled counts. Use this only to check service readiness. Run the default `doctor` to review the whole operation. Neither command acknowledges a delivery.
+
 ## Data sources and consent
 
 Keep Beeper Desktop or Apple Mail running and syncing for their respective watches. Their local databases must be owned by the current user, regular, unlinked files without group or public write access. The reader opens them read-only with bound selectors. If a database resets, a session is archived, an index layout changes or a folder points to another account, inspect the source before registering again.
 
 The normal listener may need help for privacy-protected files. A separate observer inherits the authorized calling context for affected watches. A user-selected host can recover a watch with `agent-wake recover "$id"`. This conserves the generation and cursor. Do not broadly grant Full Disk Access to the shell or assistant to work around an inaccessible source.
+
+For [WhatsApp, Telegram, Instagram and Outlook](inboxes.md), verify the precise local account and the narrowest available source. WhatsApp metadata, macOS alert metadata, native app counters, browser counters and drop folders use a reader in the original host. A counter can become temporarily unavailable and appear under `paused_web_badges` or `paused_window_badges`. Recheck the source before relying on it. Opening another app instance cannot restore an old window pin. The Antigravity usage producer runs separately in a foreground terminal. A saved watch does not restart the producer after logout.
 
 ### Optional Mail Reader
 
@@ -125,8 +133,8 @@ Results are retained until closed or until cleanup at a later service start or r
 
 1. Save a private snapshot of active IDs, generations and cursors. Review new source and run `sh verify.sh`.
 2. With no pending work, run `sh install.sh`. For a managed installation with the original configuration and no active dispatch use `sh install.sh upgrade-live`. Version 1.6.0 accepts the exact previous configuration and migrates `ProcessType` from `Background` to `Standard`. Other changes require review. It validates the existing digests and attempts rollback on failure. For pre-manifest installations only use `AGENT_WAKE_LEGACY_SHA256` after independent verification. An existing `.maintenance` directory requires review of any interrupted installation.
-3. Compare changed skill files with the installed copy. The helper preserves differing files. Keep custom rules. Verify each client and run `doctor --wait 45` and `list --all` again. Inspect any cursor regression or missing ID before retrying.
-4. To remove an unused matching skill, run `sh packaging/skill.sh codex uninstall` with the appropriate client name. For an unused Mail helper run `sh packaging/reader.sh uninstall` and revoke its system permission. With no pending work run `sh install.sh uninstall`. The installer leaves private data in place.
+3. Compare changed skill files with the installed copy. The helper preserves differing files. Keep custom rules. Verify each client and run `doctor --wait 45` and `list --all` again. Inspect any cursor regression or missing ID before retrying. Rebuild the optional dashboard separately after a compatible CLI upgrade. Preserve a working Mail Reader installation and its system consent when the reader protocol is unchanged.
+4. Quit the optional dashboard and run `sh packaging/dashboard.sh uninstall` if installed. To remove an unused matching skill, run `sh packaging/skill.sh codex uninstall` with the appropriate client name. For an unused Mail helper run `sh packaging/reader.sh uninstall` and revoke its system permission. With no pending work run `sh install.sh uninstall`. The installer leaves private data in place.
 
 ## Reproducible checks
 
@@ -148,7 +156,11 @@ These checks use disposable homes. The latency example reports 31 warm samples p
 
 - `sh packaging/timeout.sh 90 cargo test --release --locked --test codex -- --ignored` uses the installed CLI, temporary profiles and a simulated model on loopback. It covers the desktop queue and two consecutive tool results when the first handler rearms before replying.
 - `sh tests/antigravity.sh --live "$model"` uses a new conversation and three real model turns on the configured Google account. It checks two receipts, rearm, duplicate and late signals.
-- `sh tests/hermes.sh --live "$model"` uses a dedicated ChatGPT-backed session and three real turns. It checks the persisted sequence and subscription receipts. Both client tests can consume quota and leave test conversations.
+- `sh tests/hermes.sh --live "$model"` uses a dedicated ChatGPT-backed session and three real turns. It checks the persisted sequence and subscription receipts. Both client tests can consume quota and leave test conversations. The Hermes live script exercises one included route. `cargo test --locked --release --test hermes_profiles` exercises other providers and changed settings with local fixtures and no paid calls.
+- With one Mail process and one Beeper Desktop process already running, `cargo test --locked --release --test mail --test beeper_requests -- --ignored --test-threads=1` uses synthetic indexes and tests a cancellation with a temporary lifecycle hook.
+- `cargo test --locked --release --test agy_usage -- --ignored` queries the signed-in CLI. It can contact the provider for quota data. It performs no reset.
+- To test an increasing native title with a development account, set `AGENT_WAKE_WINDOW_PID` and `AGENT_WAKE_WINDOW_LABEL` for one verified window. Run `cargo test --locked --release --test window_badge -- --ignored --nocapture` and cause a real counter increase when ready.
+- `sh tests/dashboard.sh` uses a disposable home to verify installation, privacy, event coalescing, confirmed stop, history controls and removal. It requires the release CLI build and macOS 14 or later.
 - `sh tests/launchd.sh --live` uses a separate, temporary GUI launchd job and a disposable home under the user's Caches directory. Build the release first. It verifies queue activation, an offline file arrival, automatic restart on a pending queue and two generations. It sends SIGTERM only to its own unique job, unregisters it and checks for residual test watches. It does not reboot the Mac or start a model.
 - `sh tests/reboot.sh prepare` registers three local probes. Save open work and reboot normally. After login within 24 hours, run `sh tests/reboot.sh verify` and then `sh tests/reboot.sh clean`. The verifier rejects the same kernel boot, a changed executable or missing registration. The script never initiates a reboot.
 
