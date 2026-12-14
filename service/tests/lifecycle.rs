@@ -171,6 +171,24 @@ fn usage_crossing_survives_restart_and_rearms_after_recovery() -> Result<()> {
     let watch = run(h, &args)?;
     let id = watch["id"].as_str().unwrap();
     assert_eq!(watch["state"], "armed");
+    // The caller (including a temporary upgrade tree) can disappear while a
+    // reader is active. Its durable working directory is independent of the
+    // originating workspace recorded for delivery.
+    let job = run(h, &["show", id])?;
+    assert_eq!(job["cwd"], h.to_str().unwrap());
+    let pid = job["reader"].as_u64().unwrap().to_string();
+    let cwd = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-dcwd", "-Fn", "-p", &pid])
+        .output()?;
+    ensure!(
+        cwd.status.success(),
+        "reader working directory not available"
+    );
+    let cwd = String::from_utf8(cwd.stdout)?;
+    assert!(
+        cwd.lines()
+            .any(|line| line.strip_prefix('n').map(Path::new) == base.parent())
+    );
     assert_eq!(run(h, &args)?["id"], id);
     assert!(run(h, &["emit", id]).is_err());
     drop(daemon);

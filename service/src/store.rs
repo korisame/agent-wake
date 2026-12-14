@@ -336,6 +336,9 @@ impl Store {
             use std::{os::unix::process::CommandExt, process::Stdio};
             let child = Command::new(std::env::current_exe()?)
                 .args(["host-events", &j.id])
+                // Live upgrades can start readers inside a disposable source
+                // tree. Delivery still uses the recorded job workspace.
+                .current_dir(&self.root)
                 .env_clear()
                 .envs(
                     [

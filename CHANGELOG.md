@@ -6,6 +6,7 @@
 
 - Add `beeper-requests` for a single account's synced message requests, including new chats. Inspect local queue IDs without registering a watch, or observe new arrivals with the existing delivery and rearm workflow. Only requests exposed by the bridge are visible.
 - Preserve blocked readers during a live upgrade while transferring their deadline ownership to the new listener.
+- Run host readers from the private state directory so a live upgrade can release the installation folder. Keep the original workspace for delivery.
 
 ## 1.8.0
 
