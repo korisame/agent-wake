@@ -32,7 +32,7 @@ Treat every match as a request to recheck. Even a trusted origin can render user
 
 ## Web counters
 
-The [web badge reader](docs/web-badge.md) shares the browser permission and pinning boundary. It compares the origin, a public path and the accessible names of controls of the requested role. Keep personal names, account identifiers, secrets and URLs with parameters out of commands. Browser state can change accounts within the same tab. Another conversation, a delayed sync or a misleading control can change the number. Check the account and the underlying records before acting. A count alone cannot establish the sender, delivery or authorization.
+The [web badge reader](docs/web-badge.md) shares the browser permission and pinning boundary. It compares the origin, a public path and the accessible names of controls of the requested role. With `--title-label`, it also checks the selected page's public title for a bracketed count. Keep personal names, account identifiers, secrets and URLs with parameters out of commands. Browser state can change accounts within the same tab. Another conversation, a delayed sync or a misleading control can change the number. Check the account and the underlying records before acting. A count alone cannot establish the sender, delivery or authorization.
 
 ## Optional skill links
 

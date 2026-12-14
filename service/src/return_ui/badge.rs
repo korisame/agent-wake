@@ -1,5 +1,6 @@
 //! A local counter is a hint to reopen the inbox. Read only the requested
-//! public control role and never query cookies, requests or input values.
+//! public control role and optional page title. Never query cookies,
+//! requests or input values.
 use super::{Bound, Cursor, Element, LIMIT, Observer, STABLE, Scope, ax, complete_read};
 use agent_wake::{
     events::Events,
@@ -18,6 +19,11 @@ use std::{
 /// Walk containers only. A nested document, other control, editor or link
 /// is never a reason to traverse its contents or request text values.
 fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
+    if rule.title_label.is_some()
+        && let Some(n) = page.badge_count(rule)
+    {
+        return Ok(Some((page.clone(), n)));
+    }
     let start = Instant::now();
     let mut stack = page.children()?;
     let mut seen = None;
@@ -55,7 +61,18 @@ fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
 struct Control {
     node: Element,
     page: Element,
-    _events: Observer,
+    _events: Option<Observer>,
+}
+impl Control {
+    fn current(&self, rule: &WebBadge) -> Option<u32> {
+        if self.node != self.page
+            && rule.title_label.is_some()
+            && let Some(n) = self.page.badge_count(rule)
+        {
+            return Some(n);
+        }
+        self.node.badge_count(rule)
+    }
 }
 struct View {
     bound: Bound,
@@ -78,7 +95,7 @@ impl View {
             && control.page.origin().as_ref() == Some(&rule.origin)
             && control.page.matches_path(&rule.path)
             && !control.page.busy()
-            && control.node.badge_count(rule) == Some(prior)
+            && control.current(rule) == Some(prior)
             && ax::complete()
         {
             return Ok(last);
@@ -100,23 +117,28 @@ impl View {
             .as_ref()
             .is_none_or(|c| c.node != node || c.page != page)
         {
-            let events = Observer::subscribe(
-                &node,
-                &[
-                    "AXValueChanged",
-                    "AXTitleChanged",
-                    "AXDescriptionChanged",
-                    "AXUIElementDestroyed",
-                    "AXLayoutChanged",
-                ],
-            )?;
+            // Bound already subscribes to changes of the top-level page.
+            let events = (node != page)
+                .then(|| {
+                    Observer::subscribe(
+                        &node,
+                        &[
+                            "AXValueChanged",
+                            "AXTitleChanged",
+                            "AXDescriptionChanged",
+                            "AXUIElementDestroyed",
+                            "AXLayoutChanged",
+                        ],
+                    )
+                })
+                .transpose()?;
             self.control = Some(Control {
                 node: node.clone(),
                 page: page.clone(),
                 _events: events,
             });
         }
-        if node.badge_count(rule) != Some(n)
+        if self.control.as_ref().and_then(|c| c.current(rule)) != Some(n)
             || self.bound.scope.selected()?.as_ref() != Some(&page)
             || page.origin().as_ref() != Some(&rule.origin)
             || !page.matches_path(&rule.path)

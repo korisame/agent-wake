@@ -42,6 +42,10 @@ pub struct WebBadge {
     /// Accessible role of the counter.
     #[arg(long, value_enum, default_value_t=Control::Button)]
     pub role: Control,
+    /// Optional exact public page title after its bracketed count, even if scrolling.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_label: Option<String>,
     /// Require one window at this origin and path, even in the background.
     #[arg(long)]
     pub unique_window: bool,
@@ -71,6 +75,13 @@ impl WebBadge {
             "omit the current count from the public label"
         );
         self.label = label(&self.label).context("use a short public label without identifiers")?;
+        if let Some(name) = &mut self.title_label {
+            ensure!(
+                !name.contains(['【', '】', '[', ']', '(', ')']),
+                "omit the bracketed count from the public title"
+            );
+            *name = label(name).context("use a short public title without identifiers")?;
+        }
         self.validate()
     }
     pub fn validate(&self) -> Result<()> {
@@ -78,7 +89,10 @@ impl WebBadge {
             (2..=i32::MAX as u32).contains(&self.pid),
             "invalid browser PID"
         );
-        for digest in [&self.origin, &self.path, &self.label] {
+        for digest in [&self.origin, &self.path, &self.label]
+            .into_iter()
+            .chain(&self.title_label)
+        {
             ensure!(
                 digest.len() == 64
                     && digest
@@ -97,16 +111,56 @@ impl WebBadge {
             return Some(0);
         }
         let (head, tail) = name.rsplit_once(char::is_whitespace)?;
-        if tail.is_empty()
-            || tail.len() > 6
-            || (tail.len() > 1 && tail.starts_with('0'))
-            || !tail.bytes().all(|c| c.is_ascii_digit())
-            || label(head).as_ref() != Some(&self.label)
-        {
+        if label(head).as_ref() != Some(&self.label) {
             return None;
         }
-        tail.parse().ok()
+        decimal(tail)
     }
+    /// Reconstruct a rotating title around its only opening bracket. Never
+    /// interpret a missing number as zero. The normal control covers zero.
+    pub fn title_value(&self, raw: &str) -> Option<u32> {
+        let expected = self.title_label.as_ref()?;
+        if raw.len() > 224 {
+            return None;
+        }
+        let (i, open) = raw.match_indices(['【', '[', '(']).next()?;
+        let close = match open {
+            "【" => '】',
+            "[" => ']',
+            "(" => ')',
+            _ => return None,
+        };
+        let (front, back) = raw.split_at(i);
+        let rotated = format!("{}{front}", &back[open.len()..]);
+        let (n, rest) = rotated.split_once(close)?;
+        if rest.contains(['【', '】', '[', ']', '(', ')']) {
+            return None;
+        }
+        if label(rest).as_ref() != Some(expected) {
+            // Accessibility can trim the separating space at either end
+            // of a scrolling title. Restore only the rotation boundary,
+            // never insert spaces in the number or elsewhere in the text.
+            let (_, left) = back.split_once(close)?;
+            if front.is_empty()
+                || left.is_empty()
+                || label(&format!("{left} {front}")).as_ref() != Some(expected)
+            {
+                return None;
+            }
+        }
+        decimal(n)
+    }
+}
+
+fn decimal(raw: &str) -> Option<u32> {
+    if raw.is_empty()
+        || raw.len() > 6
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    raw.parse().ok()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +199,7 @@ mod tests {
             path: "/inbox/list".into(),
             label: "New items".into(),
             role: Control::Toggle,
+            title_label: None,
             unique_window: false,
         }
     }
@@ -200,6 +255,49 @@ mod tests {
             .normalize()
             .is_err()
         );
+    }
+    #[test]
+    fn rotating_title_requires_a_single_exact_public_label() -> Result<()> {
+        let mut rule = example();
+        assert_eq!(rule.title_value("【12】New mail"), None);
+        rule.title_label = Some("New mail".into());
+        rule.normalize()?;
+        assert!(!serde_json::to_string(&rule)?.contains("New mail"));
+        for s in ["【12】New mail", "[12] New mail", "(12)New mail"] {
+            for (i, _) in s.char_indices() {
+                let (a, b) = s.split_at(i);
+                let rotated = format!("{b}{a}");
+                assert_eq!(rule.title_value(&rotated), Some(12));
+                assert_eq!(rule.title_value(rotated.trim()), Some(12));
+            }
+        }
+        for invalid in [
+            "New mail",
+            "【3】Newmail",
+            "【3】Other mail",
+            "[3)New mail",
+            "(4)(4)New mail",
+            "[08]New mail",
+            "[2]New mail [2]",
+            "(20+)New mail",
+            "[２]New mail",
+            "【1】New mail from someone",
+            "[1234567]New mail",
+            "【】New mail",
+        ] {
+            assert_eq!(rule.title_value(invalid), None);
+        }
+        for invalid in ["[13] New mail", "private@example.invalid", "Account 1234"] {
+            assert!(
+                WebBadge {
+                    title_label: Some(invalid.into()),
+                    ..example()
+                }
+                .normalize()
+                .is_err()
+            );
+        }
+        Ok(())
     }
     #[test]
     fn pause_keep_position_drain_then_rearm() -> Result<()> {

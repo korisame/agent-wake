@@ -192,7 +192,16 @@ impl Element {
             == Some(expected)
     }
     pub fn badge_count(&self, rule: &agent_wake::web_badge::WebBadge) -> Option<u32> {
-        if !rule.role.accepts(&self.role()?) {
+        let role = self.role()?;
+        if role == "AXWebArea" {
+            rule.title_label.as_ref()?;
+            let title = self
+                .text("AXTitle")
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| self.text("AXDescription"))?;
+            return rule.title_value(&title);
+        }
+        if !rule.role.accepts(&role) {
             return None;
         }
         let name = self

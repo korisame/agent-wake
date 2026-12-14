@@ -106,6 +106,11 @@ events.onmessage = event => {
     node.setAttribute('aria-label', 'Local unread ' + count);
     if (mode === 'ambiguous') badges.append(node.cloneNode());
     if (mode === 'replace') node.replaceWith(node.cloneNode());
+    if (mode === 'rotate') {
+      node.setAttribute('aria-label', 'Local unread, New messages');
+      document.title = 'il test【' + count + '】Inbox ma';
+      return;
+    }
     if (mode !== 'silent') document.title = 'Agent Wake local test ' + count;
     return;
   }
@@ -448,6 +453,8 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
         "toggle",
         "--label",
         "Local unread",
+        "--title-label",
+        "Inbox mail test",
     ];
     let check = [&["web-badge-check"][..], &args].concat();
     let arm = [&["watch", "--target", "wait", "web-badge"][..], &args].concat();
@@ -462,7 +469,14 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
     assert_eq!(reg["state"], "armed");
     assert_eq!(support::run(&h, &arm)?["id"], id);
     let persisted = read()?.to_string();
-    for text in [&origin, &path, "Local unread", "discard_marker", "fixture"] {
+    for text in [
+        &origin,
+        &path,
+        "Local unread",
+        "Inbox mail test",
+        "discard_marker",
+        "fixture",
+    ] {
         ensure!(!persisted.contains(text), "unredacted browser state");
     }
     let old = read()?["worker"].clone();
@@ -497,7 +511,7 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
     let first = read()?;
     assert_eq!(first["cursor"]["badge"]["previous"], 1);
     assert_eq!(first["cursor"]["badge"]["count"], 8);
-    writeln!(changes, "data: badge 9\n")?;
+    writeln!(changes, "data: badge 9 rotate\n")?;
     let resume = |g| support::run(&h, &["rearm", id, "--generation", g]);
     assert_eq!(resume("1")?["generation"], 2);
     assert_eq!(consume("2")?["state"], "matched");
@@ -506,6 +520,9 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
     assert_eq!(resume("2")?["state"], "armed");
     support::run(&h, &["stop", id, "--generation", "3"])?;
     assert!(read().is_err());
+    writeln!(changes, "data: badge 9 replace\n")?;
+    let basic_check: Vec<_> = check[..check.len() - 2].to_vec();
+    wait_until(|| support::run(&h, &basic_check).is_ok_and(|v| v["count"] == 9))?;
 
     let server = thread::spawn(move || -> Result<()> {
         for marker in ["LOCAL_SEED", "Agent Wake |"] {
@@ -514,6 +531,7 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
             ensure!(body.contains(marker), "unexpected model input");
             for secret in [
                 "Local unread",
+                "Inbox mail test",
                 "discard_marker",
                 "Local browser test",
                 "127.0.0.1:",

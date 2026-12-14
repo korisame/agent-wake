@@ -9,6 +9,8 @@ Use this source when an authorized web inbox updates a single accessible counter
 3. Identify the exact public label, role, HTTPS origin and public path. For a toggle named `Unread 3`, use `--label Unread --role toggle`. The other roles are `button` and `tab`. Use the accessible name in the site's current language. A bare label counts as zero. A number needs a space before it and up to six decimal digits. A saturated display such as `99+` is unsuitable.
 4. Use public selectors only. The path starts with a slash and uses ASCII letters, digits, slash, dot, underscore, hyphen or tilde. Omit query parameters and fragments. An inbox whose identity depends on these, or whose path contains confidential data, needs another source.
 
+Some inboxes replace the number with a dot when no conversation is open. If the same count also appears in the public document title, add `--title-label 'New mail'` for a title such as `【3】New mail`. The reader compares the whole label after a single bracketed number. It understands `[3]`, `(3)`, `【3】` and cyclic rotations of the same title. An exact title with a count takes precedence. Otherwise the reader uses the normal control, including its zero state. A missing number in the title alone never resets the count. Verify the two indicators mean the same thing before using this option. Omit it for titles containing names or message previews.
+
 ## Register once
 
 In this example the selected page is the only window at the example origin and path. Replace every selector with verified values. Omit `--unique-window` to start from the focused window instead. Use the PID of the chosen browser.
@@ -56,4 +58,4 @@ AGENT_WAKE_TEST_OPEN_MANUALLY=1 cargo test --locked --release \
   -- --ignored --nocapture --test-threads=1
 ```
 
-The test checks scoped matching, ambiguity, a lower baseline, a burst, rearm, cancellation, listener restart and delivery to the original isolated Codex thread. It also changes the accessible name without changing the page title.
+The test checks scoped matching, ambiguity, a lower baseline, a burst, rearm, cancellation, listener restart and delivery to the original isolated Codex thread. It exercises both a rotated title with a hidden control count and an accessible name change without a title change.
