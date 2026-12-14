@@ -9,7 +9,9 @@ Use this source when an authorized web inbox updates a single accessible counter
 3. Identify the exact public label, role, HTTPS origin and public path. For a toggle named `Unread 3`, use `--label Unread --role toggle`. The other roles are `button` and `tab`. Use the accessible name in the site's current language. A bare label counts as zero. A number needs a space before it and up to six decimal digits. A saturated display such as `99+` is unsuitable.
 4. Use public selectors only. The path starts with a slash and uses ASCII letters, digits, slash, dot, underscore, hyphen or tilde. Omit query parameters and fragments. An inbox whose identity depends on these, or whose path contains confidential data, needs another source.
 
-Some inboxes replace the number with a dot when no conversation is open. If the same count also appears in the public document title, add `--title-label 'New mail'` for a title such as `【3】New mail`. The reader compares the whole label after a single bracketed number. It understands `[3]`, `(3)`, `【3】` and cyclic rotations of the same title. An exact title with a count takes precedence. Otherwise the reader uses the normal control, including its zero state. A missing number in the title alone never resets the count. Verify the two indicators mean the same thing before using this option. Omit it for titles containing names or message previews.
+Some inboxes replace the number with a dot when no conversation is open. If the same count also appears in the public document title, add `--title-label 'New mail'` for a title such as `【3】New mail`. The reader compares the whole label after a single bracketed number. It understands `[3]`, `(3)`, `【3】` and cyclic rotations of the same title. An exact title with a count takes precedence. Otherwise the reader uses the numeric control. Verify the two indicators mean the same thing before using this option. Omit it for titles containing names or message previews.
+
+With `--title-label` a bare control can mean the site is still synchronizing. This pauses observation and preserves the previous count until a number returns. Only an explicit zero in the control or the matching title resets the count to zero. If a site never displays zero, clearing the inbox can leave a pause that hides the next arrival. Reconcile any pending items and verify the new baseline before relying on the watch.
 
 ## Register once
 
@@ -42,7 +44,7 @@ For another arrival, use `agent-wake rearm "$id" --generation "$gen"`. Keep the 
 
 ## Visibility and recovery
 
-The reader subscribes to native Accessibility events before comparing the current state with its saved count. It coalesces changes, confirms an increase for at least half a second and waits two seconds before lowering its baseline. A burst can produce one wake. It never opens a page, reloads a site, reads a browser profile or requests notification forwarding. State contains counts, comparison fingerprints and technical references. Predictable fingerprints can be guessed. Keep state and command history private.
+The reader subscribes to native Accessibility events before comparing the current state with its saved count. When a binding first becomes available or returns from a pause, the reader validates it once more after two seconds. This catches label changes during setup even when the browser omits a notification. It does not start a polling loop. The reader coalesces changes, confirms an increase for at least half a second and waits two seconds before lowering its baseline. A burst can produce one wake. It never opens a page, reloads a site, reads a browser profile or requests notification forwarding. State contains counts, comparison fingerprints and technical references. Predictable fingerprints can be guessed. Keep state and command history private.
 
 Switching tabs, navigating away or losing the control can suspend coverage. Inspect `cursor.badge.available` and `doctor`'s `paused_web_badges`. A pause preserves the last count. On an interrupted local read the reader makes bounded reconnection attempts against the saved browser process, login, window and tab or document. A closed browser or missing original pin needs review. Use `recover` from an authorized host only when the same pin is still valid. Otherwise reconcile the inbox, stop the old registration and bind the new one.
 
@@ -58,4 +60,4 @@ AGENT_WAKE_TEST_OPEN_MANUALLY=1 cargo test --locked --release \
   -- --ignored --nocapture --test-threads=1
 ```
 
-The test checks scoped matching, ambiguity, a lower baseline, a burst, rearm, cancellation, listener restart and delivery to the original isolated Codex thread. It exercises both a rotated title with a hidden control count and an accessible name change without a title change.
+The test checks scoped matching, ambiguity, a slow sync, a lower baseline, a burst, rearm, cancellation, listener restart and delivery to the original isolated Codex thread. It exercises both a rotated title with a hidden control count and a name change during registration without a title change. A later change with no native event may remain undetected until the next browser event.

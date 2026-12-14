@@ -103,12 +103,12 @@ impl WebBadge {
         }
         Ok(())
     }
-    /// A bare label is the zero state. Missing, abbreviated, ambiguous or
-    /// saturated counters must never manufacture a zero followed by a rise.
+    /// Sites with a title counter may show only a bare control during a
+    /// slow sync. Preserve the last stable number until a digit is present.
     pub fn value(&self, raw: &str) -> Option<u32> {
         let name = raw.trim();
         if label(name).as_ref() == Some(&self.label) {
-            return Some(0);
+            return self.title_label.is_none().then_some(0);
         }
         let (head, tail) = name.rsplit_once(char::is_whitespace)?;
         if label(head).as_ref() != Some(&self.label) {
@@ -117,7 +117,7 @@ impl WebBadge {
         decimal(tail)
     }
     /// Reconstruct a rotating title around its only opening bracket. Never
-    /// interpret a missing number as zero. The normal control covers zero.
+    /// interpret a missing number as zero.
     pub fn title_value(&self, raw: &str) -> Option<u32> {
         let expected = self.title_label.as_ref()?;
         if raw.len() > 224 {
@@ -255,6 +255,25 @@ mod tests {
             .normalize()
             .is_err()
         );
+    }
+    #[test]
+    fn a_slow_title_sync_does_not_erase_the_baseline() -> Result<()> {
+        let mut rule = example();
+        rule.title_label = Some("New mail".into());
+        rule.normalize()?;
+        let mut previous = Reading::initial(3);
+        for unconfirmed in ["New items", "New items, New messages", "New items …"] {
+            assert!(!previous.observe(rule.value(unconfirmed)));
+            assert!(!previous.available);
+            assert_eq!(previous.count, 3);
+        }
+        assert!(!previous.observe(rule.title_value("[3]New mail")));
+        assert!(previous.available);
+        assert!(!previous.observe(rule.value("New items 0")));
+        assert_eq!(previous.count, 0);
+        assert_eq!(rule.title_value("【0】New mail"), Some(0));
+        assert!(previous.observe(rule.title_value("(1)New mail")));
+        Ok(())
     }
     #[test]
     fn rotating_title_requires_a_single_exact_public_label() -> Result<()> {

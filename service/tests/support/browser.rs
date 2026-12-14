@@ -104,6 +104,7 @@ events.onmessage = event => {
     const node = badges.firstElementChild;
     while (badges.children.length > 1) badges.lastElementChild.remove();
     node.setAttribute('aria-label', 'Local unread ' + count);
+    if (mode === 'loading') node.setAttribute('aria-label', 'Local unread');
     if (mode === 'ambiguous') badges.append(node.cloneNode());
     if (mode === 'replace') node.replaceWith(node.cloneNode());
     if (mode === 'rotate') {
@@ -488,7 +489,7 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
             read().is_ok_and(|j| j["cursor"]["badge"]["available"] == want && j["phase"] == "armed")
         })
     };
-    for mode in ["wrong", "ambiguous"] {
+    for mode in ["wrong", "ambiguous", "loading"] {
         writeln!(changes, "data: badge 17 {mode}\n")?;
         available(false).with_context(|| format!("failed to reject {mode}"))?;
         assert_eq!(read()?["cursor"]["badge"]["count"], 3);
@@ -551,7 +552,17 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
     let job = support::run(&h, &direct)?;
     let id = job["id"].as_str().context("missing direct ID")?;
     writeln!(changes, "data: badge 12 silent\n")?;
-    let result = support::run(&h, &["await", id, "--generation", "1", "--timeout", "22"])?;
+    // Distinguish a missing native notification from a slow CLI receipt.
+    let direct_state = || support::run(&h, &["show", id]);
+    wait_until(|| direct_state().is_ok_and(|j| j["cursor"]["badge"]["count"] == 12))
+        .context("the silent counter change was not recorded")?;
+    let result = support::run(&h, &["await", id, "--generation", "1", "--timeout", "45"])
+        .with_context(|| {
+            let phase = direct_state()
+                .ok()
+                .and_then(|v| v["phase"].as_str().map(str::to_owned));
+            format!("the counter changed but the local client did not confirm delivery ({phase:?})")
+        })?;
     assert_eq!(result["session"], tid);
     assert_eq!(result["state"], "resumed");
     server.join().expect("local model thread panicked")?;

@@ -35,7 +35,7 @@ Per collegare altre skill personali su richiesta usa `agent-wake skills codex pl
 
 Se una chat autorizzata aggiorna un contatore accessibile e manca una fonte diretta affidabile, valuta `web-badge`. Verifica account, dati già letti e valore iniziale. Tieni la posta in arrivo selezionata in una finestra separata, senza conversazioni aperte che segnino subito i messaggi come letti. Usa il PID verificato del browser, l’origine HTTPS esatta, il percorso pubblico senza parametri e il nome del controllo senza numero. Evita nomi personali e indirizzi privati. Scegli il ruolo corretto fra `button`, `toggle` e `tab`.
 
-Se il sito talvolta nasconde il numero ma lo mostra nel titolo pubblico, verifica che i due valori coincidano. Per un titolo come `【3】New mail` aggiungi `--title-label 'New mail'` sia alla prova sia alla registrazione. Il numero nel titolo verificato ha la precedenza anche quando il titolo scorre. Altrimenti resta valido il controllo. Ometti questa opzione se il titolo contiene persone o anteprime.
+Se il sito talvolta nasconde il numero ma lo mostra nel titolo pubblico, verifica che i due valori coincidano. Per un titolo come `【3】New mail` aggiungi `--title-label 'New mail'` sia alla prova sia alla registrazione. Il numero nel titolo verificato ha la precedenza anche quando il titolo scorre. Altrimenti resta valido il controllo numerico. Con questa opzione, se manca il numero in entrambi i punti il lettore conserva il valore precedente. Verifica la copertura dopo aver svuotato la casella se il sito nasconde lo zero. Ometti questa opzione se il titolo contiene persone o anteprime.
 
 ```sh
 agent-wake web-badge-check --pid "$pid" --unique-window --origin "$origine" --path "$percorso" --role toggle --label "$etichetta"

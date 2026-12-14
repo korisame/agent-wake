@@ -126,6 +126,7 @@ impl View {
                             "AXValueChanged",
                             "AXTitleChanged",
                             "AXDescriptionChanged",
+                            "AXLiveRegionChanged",
                             "AXUIElementDestroyed",
                             "AXLayoutChanged",
                         ],
@@ -183,7 +184,7 @@ pub fn preflight(rule: &WebBadge, cursor: &mut Cursor) -> Result<serde_json::Val
 }
 
 // Confirm increases before waking and let a temporary loading zero settle
-// before lowering the baseline. Only a candidate has a confirmation timer.
+// before lowering the baseline.
 #[derive(Default)]
 struct Stability(Option<(u32, Instant)>);
 impl Stability {
@@ -216,9 +217,19 @@ fn observe(
     let mut baseline = cursor.badge.context("counter cursor missing")?.count;
     let mut published = None;
     let mut candidate = Stability::default();
+    let mut after_bind = None;
     let mut retries = 0;
     loop {
-        let last = published.flatten();
+        // A browser can change a label while registering or rebuilding its
+        // accessibility tree without delivering a notification. Do one full
+        // validation after the new binding settles, including on rearm.
+        // An unchanged value never schedules another validation.
+        let last = if after_bind.is_some_and(|at| Instant::now() >= at) {
+            after_bind = None;
+            None
+        } else {
+            published.flatten()
+        };
         let value = match view.read(&rule, last) {
             Ok(x) if ax::complete() => {
                 retries = 0;
@@ -242,6 +253,9 @@ fn observe(
         if let Some(at) = candidate.wait(baseline, value, now) {
             limit = limit.min(at);
         } else if published != Some(value) {
+            if published.flatten().is_none() && value.is_some() {
+                after_bind = Some(now + Duration::from_secs(2));
+            }
             tx.send(value)?;
             wake.write_all(&[1])?;
             published = Some(value);
@@ -251,6 +265,9 @@ fn observe(
                 }
                 baseline = n;
             }
+        }
+        if let Some(at) = after_bind {
+            limit = limit.min(at);
         }
         if ax::wait_for_change(limit.saturating_duration_since(Instant::now()))? {
             let burst = Duration::from_millis(350);
