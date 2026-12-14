@@ -1,5 +1,10 @@
 # Change log
 
+## Unreleased
+
+- Add `beeper-requests` for a single account's synced message requests, including new chats. Inspect local queue IDs without registering a watch, or observe new arrivals with the existing delivery and rearm workflow. Only requests exposed by the bridge are visible.
+- Preserve blocked readers during a live upgrade while transferring their deadline ownership to the new listener.
+
 ## 1.8.0
 
 First standalone public source release. See the [technical disclosure](docs/technical-disclosure.md) for the design, limitations and reproduction steps. Commercial use is allowed under the [Agent Wake License 1.0](LICENSE).

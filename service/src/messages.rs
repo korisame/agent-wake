@@ -18,7 +18,7 @@ impl Queue {
     pub fn validate(&self, job: &Job) -> Result<()> {
         ensure!(
             job.source.app().is_some(),
-            "--per-message requires beeper, mail or mail-set"
+            "--per-message requires beeper, beeper-requests, mail or mail-set"
         );
         let c = &job.cursor;
         ensure!(
@@ -52,7 +52,7 @@ impl Job {
     pub(super) fn split_batch(&mut self) -> Result<()> {
         ensure!(
             self.source.app().is_some(),
-            "--per-message requires beeper, mail or mail-set"
+            "--per-message requires beeper, beeper-requests, mail or mail-set"
         );
         let c = &mut self.cursor;
         let n = c.matches.len();

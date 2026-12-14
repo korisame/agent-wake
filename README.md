@@ -57,6 +57,7 @@ Look for `"state":"matched"`, `"ending":"completed"` and a final `removed` line.
 | A final path appears or changes | `file`, `artifact` | Detect replacement or wait for a stable, non-empty file with optional size and SHA-256 checks. |
 | An already running program exits | `process` | Bind to a process instance, including its start time. |
 | A person replies | `beeper` | Filter by account, room and optional sender. Supports networks synced by Beeper Desktop. |
+| A message request arrives | [`beeper-requests`](docs/recipes.md#synced-message-requests) | Observe new requests on one account, including previously unknown rooms. Coverage depends on the bridge. |
 | Someone completes a manual step | [`handoff`](docs/handoff.md) | Observe a new public control in the original browser tab. Leave login, CAPTCHA and email confirmation to the person. |
 | An email arrives | `mail`, `mail-set` | Bind one account and handle physical folders and late Gmail labels. |
 | A local agent finishes its turn | `turn` | Observe a final record from a supported client without storing its reply text. |

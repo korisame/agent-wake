@@ -171,6 +171,21 @@ Beeper Desktop must be running and synchronized. Use the actual linked account, 
 
 To convert an ordinary burst after processing **only the first** row, use `agent-wake rearm "$id" --generation "$gen" --per-message`. Subsequent generations preserve that mode. With the default grouped mode, handle all relevant entries before a normal rearm. Closing or cancelling discards any remaining buffered references for that watch.
 
+## Synced message requests
+
+Use this source when the sender and room are still unknown. Confirm the exact Beeper account ID and keep the desktop client running and syncing. The first command below reads the local queue without registering a watch or changing the inbox. Add `--wait 120` for a foreground check lasting up to two minutes.
+
+```sh
+agent-wake beeper-requests --account "$account"
+agent-wake watch --target codex --session "$thread" beeper-requests --account "$account"
+```
+
+The second command uses the current index as a baseline. Use one authorized watch per account. It can coexist with a `beeper` watch for a specific chat. The listener checks the exact bridge request flag, then selects incoming rows in pending rooms. A delayed flag can identify a message even after a different room has produced a newer event. A newly flagged room with no readable message can also wake the session once. `--per-message` and `--stop-after` count only eligible messages.
+
+Read `cursor.matches` as local message IDs. Resolve a row with `agent-wake beeper-requests --account "$account" --after "$((row-1))"` and check that the exact `message_id` still maps to a pending `chat_id`. The foreground command returns up to 128 matches. For another page use the last returned message ID. The reported `position` is the high-water mark of the whole index. Rely on `rearm` to retain delayed classifications between deliveries. For `cursor.requests.pending_without_message`, use the listed chat IDs to recheck the queue and wait for readable content before acting. Always check the conversation history and deduplicate against other handlers. No event accepts a request or authorizes a reply.
+
+Some networks sync only a subset of requests. A hidden request may carry the same flag as an ordinary one. This reader cannot distinguish the two or see unsynced requests. An empty result describes only the local index. A request accepted or removed before observation can disappear from that index. The checkpoint keeps a registration floor and a per-room receipt for up to 1,536 distinct pending rooms over its lifetime. At the limit it reports an error instead of discarding receipts.
+
 ## An email, label or group of folders
 
 ```sh

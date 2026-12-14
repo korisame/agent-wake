@@ -51,6 +51,171 @@ fn beeper_filters_and_observes_wal_without_reading_bodies() -> Result<()> {
 }
 
 #[test]
+fn beeper_requests_match_only_inbound_rows_in_the_bound_queue() -> Result<()> {
+    let d = tempdir()?;
+    let h = d.path();
+    let db = request_index(h)?;
+    let source = requests("work");
+    assert!(requests("missing").snapshot(h, None).is_err());
+    for input in ["", "*", "work?", " work", "work\n"] {
+        assert!(requests(input).normalize().is_err());
+    }
+    let mut cur = source.snapshot(h, None)?;
+    assert_eq!(cur.position, 1);
+    assert!(!source.check(h, &mut cur, 90, false)?);
+    let mut events = Events::new()?;
+    source.subscribe(h, &cur, &mut events)?;
+    db.execute_batch(
+        "INSERT INTO mx_room_messages(roomID,eventID,isSentByMe,isDeleted,isDetached,timestamp,type) VALUES
+           ('pending','own',1,0,0,100000,'TEXT'),
+           ('pending','removed',0,1,0,100000,'TEXT'),
+           ('pending','detached',0,0,1,100000,'TEXT'),
+           ('pending','reaction',0,0,0,100000,'REACTION'),
+           ('pending','service',0,0,0,100000,'HIDDEN'),
+           ('pending','old',0,0,0,100,'TEXT'),
+           ('foreign','unrelated',0,0,0,100000,'TEXT'),
+           ('ordinary','normal',0,0,0,100000,'TEXT');
+         INSERT INTO threads SELECT 'fresh',accountID,thread FROM threads WHERE threadID='pending';
+         INSERT INTO mx_room_messages(roomID,eventID,type) VALUES('fresh','arrival','IMAGE');"
+    )?;
+    assert!(events.wait(Duration::from_secs(2))?);
+    assert!(source.check(h, &mut cur, 90, false)?);
+    assert_eq!(cur.matches, [10]);
+    db.execute_batch("INSERT INTO mx_room_messages(roomID,eventID) VALUES ('fresh','arrival')")?;
+    assert!(!source.check(h, &mut cur, 90, false)?);
+    let data = serde_json::to_string(&cur)?;
+    for text in ["arrival", "fresh", "foreign", "private-body"] {
+        assert!(!data.contains(text));
+    }
+    db.execute_batch("UPDATE threads SET thread=json_set(thread,'$.extra.bridge.channel.\"fi.mau.receiver\"','replacement') WHERE accountID='work'")?;
+    assert!(source.check(h, &mut cur, 90, false).is_err());
+    Ok(())
+}
+
+fn request_index(home: &Path) -> Result<Connection> {
+    let db = index(home, App::Beeper)?;
+    db.execute_batch(r#"CREATE TABLE threads(threadID TEXT PRIMARY KEY, accountID TEXT, thread JSON);
+      INSERT INTO threads VALUES
+      ('pending','work','{"extra":{"bridge":{"channel":{"fi.mau.receiver":"account-a","com.beeper.message_request":true}}}}'),
+      ('foreign','other','{"extra":{"bridge":{"channel":{"fi.mau.receiver":"account-b","com.beeper.message_request":true}}}}'),
+      ('ordinary','work','{"features":{"message_request":true},"extra":{"bridge":{"channel":{"fi.mau.receiver":"account-a","com.beeper.message_request":false}}}}');
+      CREATE TABLE mx_room_messages(id INTEGER PRIMARY KEY, roomID TEXT, eventID TEXT, isSentByMe INTEGER DEFAULT 0,
+        isDeleted INTEGER DEFAULT 0,isDetached INTEGER DEFAULT 0,timestamp INTEGER DEFAULT 100000,
+        type TEXT DEFAULT 'TEXT', message TEXT DEFAULT 'private-body');
+      INSERT INTO mx_room_messages(roomID,eventID) VALUES('pending','existing');"#)?;
+    Ok(db)
+}
+
+fn requests(id: &str) -> Source {
+    Source::BeeperRequests { account: id.into() }
+}
+
+#[test]
+fn request_flag_can_follow_a_newer_message_and_restart() -> Result<()> {
+    let d = tempdir()?;
+    let h = d.path();
+    let db = request_index(h)?;
+    let store = Store::new(h.to_owned())?;
+    let mut job = local_signal(h, "requests");
+    job.source = requests("work");
+    job.cursor = job.source.snapshot(h, None)?;
+    let mut other = job.clone();
+    assert!(job.overlaps(&other));
+    other.source = requests("other");
+    assert!(!job.overlaps(&other));
+    other.source = Source::Beeper {
+        account: "work".into(),
+        chat: "ordinary".into(),
+        sender: None,
+    };
+    assert!(!job.overlaps(&other));
+    db.execute_batch("INSERT INTO mx_room_messages(roomID,eventID) VALUES ('ordinary','late'),('pending','immediate')")?;
+    assert!(job.source.check(h, &mut job.cursor, 0, false)?);
+    assert_eq!(job.cursor.matches, [3]);
+    job.phase = Phase::Matched;
+    store.save(&job)?;
+    let mut ev = Events::new()?;
+    job.source.subscribe(h, &job.cursor, &mut ev)?;
+    db.execute_batch("UPDATE threads SET thread=(SELECT thread FROM threads WHERE threadID='pending') WHERE threadID='ordinary'")?;
+    assert!(ev.wait(Duration::from_secs(2))?);
+    let fresh = Store::new(h.to_owned())?;
+    let mut next = fresh.get(&job.id)?;
+    fresh.rearm(&mut next)?;
+    assert!(next.source.check(h, &mut next.cursor, 0, false)?);
+    assert_eq!(next.cursor.position, 3);
+    assert_eq!(next.cursor.matches, [2]);
+    assert!(!next.source.check(h, &mut next.cursor, 0, false)?);
+    db.execute_batch("UPDATE threads SET thread=json_remove(thread,'$.extra.bridge.channel.\"com.beeper.message_request\"') WHERE threadID='ordinary';
+        INSERT INTO mx_room_messages(roomID,eventID) VALUES('ordinary','accepted')")?;
+    assert!(!next.source.check(h, &mut next.cursor, 0, false)?);
+    next.phase = Phase::Matched;
+    fresh.save(&next)?;
+    assert!(fresh.close(&job.id, Some(1)).is_err());
+    fresh.close(&job.id, Some(2))?;
+    assert!(fresh.get(&job.id).is_err());
+    Ok(())
+}
+
+#[test]
+fn new_pending_room_can_precede_its_first_readable_message() -> Result<()> {
+    let d = tempdir()?;
+    let h = d.path();
+    let db = request_index(h)?;
+    db.execute_batch("INSERT INTO threads SELECT 'old-empty',accountID,thread FROM threads WHERE threadID='pending';")?;
+    let src = requests("work");
+    let mut c = src.snapshot(h, None)?;
+    let mut counted = c.clone();
+    counted.requests.as_mut().unwrap().messages_only = true;
+    assert!(!src.check(h, &mut c, 0, false)?);
+    db.execute_batch("INSERT INTO threads SELECT 'new-empty',accountID,thread FROM threads WHERE threadID='pending';
+        INSERT INTO mx_room_messages(roomID,eventID,type) VALUES ('new-empty','placeholder','NOTICE');")?;
+    assert!(src.check(h, &mut c, 0, false)?);
+    assert_eq!(c.requests.as_ref().unwrap().pending_without_message, [5]);
+    assert!(c.matches.is_empty());
+    assert!(!src.check(h, &mut counted, 0, false)?);
+    assert!(!src.check(h, &mut c, 0, false)?);
+    db.execute_batch(
+        "INSERT INTO mx_room_messages(roomID,eventID) VALUES ('new-empty','visible')",
+    )?;
+    for cursor in [&mut c, &mut counted] {
+        assert!(src.check(h, cursor, 0, false)?);
+        assert_eq!(cursor.matches, [3]);
+        assert!(
+            cursor
+                .requests
+                .as_ref()
+                .unwrap()
+                .pending_without_message
+                .is_empty()
+        );
+        assert!(!src.check(h, cursor, 0, false)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn request_paging_catches_up_across_rooms_and_rejects_reset() -> Result<()> {
+    let d = tempdir()?;
+    let h = d.path();
+    let db = request_index(h)?;
+    let src = requests("work");
+    let mut cur = src.snapshot(h, Some(0))?;
+    db.execute_batch("INSERT INTO threads SELECT 'second',accountID,thread FROM threads WHERE threadID='pending';
+      WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<259)
+      INSERT INTO mx_room_messages(roomID,eventID) SELECT CASE WHEN i%2=0 THEN 'pending' ELSE 'second' END,'m'||i FROM n;")?;
+    for (first, last) in [(1, 128), (129, 256), (257, 259)] {
+        assert!(src.check(h, &mut cur, 0, false)?);
+        assert_eq!(cur.matches, (first..=last).collect::<Vec<_>>());
+        cur = serde_json::from_slice(&serde_json::to_vec(&cur)?)?;
+        cur.matches.clear();
+    }
+    assert!(!src.check(h, &mut cur, 0, false)?);
+    db.execute_batch("DELETE FROM mx_room_messages")?;
+    assert!(src.check(h, &mut cur, 0, false).is_err());
+    Ok(())
+}
+
+#[test]
 fn mail_requires_folder_and_filters_and_recovers_offline_arrival() -> Result<()> {
     let d = tempdir()?;
     let h = d.path();
@@ -481,6 +646,30 @@ fn local_signal(home: &Path, name: &str) -> Job {
         case: None,
         runtime: Default::default(),
     }
+}
+
+#[test]
+fn listener_restart_preserves_blocked_readers_and_owns_their_deadlines() -> Result<()> {
+    let d = tempdir()?;
+    let store = Store::new(d.path().to_owned())?;
+    let _guard = store.lock("state.lock")?;
+    let mut blocked = local_signal(&store.home, "blocked");
+    blocked.phase = Phase::NeedsHost;
+    blocked.runtime.boot = recovery::boot()?.to_owned();
+    blocked.worker = 0;
+    blocked.fault = Some("reader unavailable".into());
+    blocked.changed = now() - 3600;
+    blocked.until = Some(now() + 3600);
+    blocked.generation = 3;
+    blocked.cursor.position = 37;
+    store.save(&blocked)?;
+    let armed = local_signal(&store.home, "active");
+    store.save(&armed)?;
+    recovery::note_start(&store)?;
+    blocked.worker = std::process::id();
+    assert_eq!(store.get(&blocked.id)?, blocked);
+    assert_eq!(store.get(&armed.id)?, armed);
+    Ok(())
 }
 
 #[test]

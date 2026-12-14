@@ -124,7 +124,18 @@ pub fn note_start(store: &Store) -> Result<()> {
     // SAFETY: getppid has no preconditions.
     let parent = unsafe { libc::getppid() };
     let id = std::process::id();
-    let data = serde_json::json!({"boot":boot()?,"pid":id,"started":now(),"birth":birth(id)?,"parent":parent,"version":env!("CARGO_PKG_VERSION")});
+    let boot = boot()?;
+    // A live upgrade deliberately skips blocked readers. The new listener
+    // owns their deadlines even while they wait for the authorized host.
+    // Under state.lock, change only the owner, preserving the failure, time,
+    // generation and cursor. Never restart a reader or repeat an alert here.
+    for mut job in store.jobs(true)? {
+        if job.phase == Phase::NeedsHost && job.worker != id && job.runtime.boot == boot {
+            job.worker = id;
+            store.save(&job)?;
+        }
+    }
+    let data = serde_json::json!({"boot":boot,"pid":id,"started":now(),"birth":birth(id)?,"parent":parent,"version":env!("CARGO_PKG_VERSION")});
     serde_json::to_writer(&mut tmp, &data)?;
     tmp.as_file().sync_all()?;
     tmp.persist(store.root.join("listener.json"))?;

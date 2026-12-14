@@ -54,6 +54,17 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Inspect pending request chat IDs or wait in the foreground. No saved watch.
+    BeeperRequests {
+        #[arg(long)]
+        account: String,
+        /// Also show matching inbound rows after this local message ID.
+        #[arg(long, value_parser=clap::value_parser!(i64).range(0..))]
+        after: Option<i64>,
+        /// Return on a new request message or after this many seconds.
+        #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=86400))]
+        wait: u64,
+    },
     /// Preview or apply routine Mail templates from reviewed references, scoped to one watch.
     Quiet(routine::Options),
     /// Check a public waiting state and pin strength without registering a watch.
@@ -375,7 +386,7 @@ impl Job {
                 } else {
                     limit == 1
                 },
-                "--stop-after above 1 requires beeper, mail or mail-set"
+                "--stop-after above 1 requires beeper, beeper-requests, mail or mail-set"
             );
         }
         if let Some(q) = &self.delivery {
@@ -560,10 +571,28 @@ fn main() -> Result<()> {
         return skills::run(&requested.canonicalize()?, options);
     }
     let home = requested.canonicalize()?;
+    if let Action::BeeperRequests {
+        account,
+        after,
+        wait,
+    } = args.command
+    {
+        let report = agent_wake::requests::inspect(
+            &home,
+            account,
+            after,
+            Duration::from_secs(wait),
+            now() - 2,
+        )?;
+        output!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
     let store = Store::new(home.clone())?;
     match args.command {
         Action::Quiet(options) => return routine::edit(&store, options),
-        Action::Skills(_) | Action::HandoffCheck(_) => unreachable!(),
+        Action::Skills(_) | Action::HandoffCheck(_) | Action::BeeperRequests { .. } => {
+            unreachable!()
+        }
         Action::Doctor { wait } => return health::doctor(&store, Duration::from_secs(wait)),
         Action::Mcp {
             id,
@@ -723,6 +752,9 @@ fn main() -> Result<()> {
             dispatch::validate(&home, &job)?;
             let _lease = job.source.app().map(|a| a.acquire(&home)).transpose()?;
             job.cursor = job.source.snapshot(&home, after)?;
+            if let Some(requests) = &mut job.cursor.requests {
+                requests.messages_only = job.delivery.is_some();
+            }
             if let Source::Handoff(rule) = &job.source {
                 return_ui::preflight(rule, &mut job.cursor)?;
             }

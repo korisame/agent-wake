@@ -25,6 +25,11 @@ pub enum Source {
         #[arg(long)]
         sender: Option<String>,
     },
+    /// New inbound messages in pending Beeper requests on one exact account.
+    BeeperRequests {
+        #[arg(long)]
+        account: String,
+    },
     /// Exact synced Mail folder. Require an exact sender or conversation ID.
     Mail {
         #[arg(long)]
@@ -88,6 +93,8 @@ pub struct Cursor {
     pub matches: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub awaiting_labels: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Box<crate::requests::Checkpoint>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<Box<crate::quiet::Quiet>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,12 +243,13 @@ impl Source {
             Self::Process { .. } => "process",
             Self::Mail { .. } | Self::MailSet(_) => "mail",
             Self::Beeper { .. } => "beeper",
+            Self::BeeperRequests { .. } => "beeper_requests",
             Self::CodexUsage { .. } => "codex_usage",
         }
     }
     pub fn app(&self) -> Option<App> {
         match self {
-            Self::Beeper { .. } => Some(App::Beeper),
+            Self::Beeper { .. } | Self::BeeperRequests { .. } => Some(App::Beeper),
             Self::Mail { .. } | Self::MailSet(_) => Some(App::Mail),
             _ => None,
         }
@@ -260,6 +268,7 @@ impl Source {
         }
         match self {
             Self::MailSet(filter) => filter.normalize()?,
+            Self::BeeperRequests { account } => crate::requests::validate(account)?,
             Self::Handoff(rule) => rule.normalize()?,
             Self::Turn(turn) => turn.normalize()?,
             Self::Process { pid } => {
@@ -374,6 +383,9 @@ impl Source {
         let db = read_db(&app.db(home))?;
         db.execute_batch("BEGIN")?;
         let (binding, stamp) = match self {
+            Self::BeeperRequests { account } => {
+                return crate::requests::snapshot(&db, account, after);
+            }
             Self::MailSet(_) | Self::Mail { .. } => {
                 let folders = Folders::bind(&db, self)?;
                 (folders.binding, folders.stamp)
@@ -423,6 +435,9 @@ impl Source {
                 ensure!(mark >= cur.position, "source index reset");
                 let mut hits = vec![];
                 match self {
+                    Self::BeeperRequests { account } => {
+                        return crate::requests::check(&db, account, cur, mark, since);
+                    }
                     Self::Beeper {
                         account,
                         chat,

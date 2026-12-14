@@ -63,6 +63,7 @@ service/src/observer.rs
 service/src/process.rs
 service/src/quiet.rs
 service/src/recovery.rs
+service/src/requests.rs
 service/src/return_ui/ax.rs
 service/src/return_ui/mod.rs
 service/src/return_ui/reader.rs
@@ -79,6 +80,7 @@ service/src/usage.rs
 service/src/worker.rs
 service/tests/antigravity.sh
 service/tests/artifact.rs
+service/tests/beeper_requests.rs
 service/tests/codex.rs
 service/tests/handoff.rs
 service/tests/hermes.sh

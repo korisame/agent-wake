@@ -431,6 +431,10 @@ impl Store {
         j.emitted = false;
         j.generation = j.generation.checked_add(1).context("generation overflow")?;
         j.cursor.matches.clear();
+        if let Some(requests) = &mut j.cursor.requests {
+            requests.pending_without_message.clear();
+            requests.messages_only = j.delivery.is_some();
+        }
         j.cursor.ending = None;
         j.changed = now();
         j.worker = 0;

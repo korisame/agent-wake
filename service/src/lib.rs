@@ -8,6 +8,7 @@ mod mail;
 pub mod mailset;
 pub mod process;
 pub mod quiet;
+pub mod requests;
 pub mod sources;
 pub mod turn;
 mod usage;
