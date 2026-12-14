@@ -12,3 +12,4 @@ pub mod requests;
 pub mod sources;
 pub mod turn;
 mod usage;
+pub mod web_badge;

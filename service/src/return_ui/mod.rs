@@ -1,6 +1,7 @@
-//! A person completes the protected step. Only a new, stable and unambiguous
-//! landmark on the original page can wake the session. No browser script runs.
+//! Native, read-only browser observations for a human return or an inbox
+//! counter. Keep the original browser, window and tab. No browser script runs.
 mod ax;
+pub mod badge;
 mod reader;
 pub use reader::Reader;
 
@@ -132,10 +133,10 @@ struct Scope {
     first: Element,
 }
 impl Scope {
-    fn selection(rule: &Handoff) -> Result<Self> {
-        let app = Element::app(rule.pid)?;
+    fn selection(pid: u32, origin: &str, path: Option<&str>, unique_window: bool) -> Result<Self> {
+        let app = Element::app(pid)?;
         app.short_timeout();
-        let windows = if rule.unique_window {
+        let windows = if unique_window {
             app.windows()?
         } else {
             vec![
@@ -147,9 +148,16 @@ impl Scope {
         let start = Instant::now();
         for window in windows {
             ensure!(start.elapsed() < LIMIT, "window selection timed out");
+            // Safari can briefly include a standalone scroll area in AXWindows
+            // while its address suggestions are visible. Never enter it.
+            if unique_window && window.role().as_deref() == Some("AXScrollArea") {
+                continue;
+            }
             let Shell { tab, page } = shell(&window)?;
             let Some(first) = page else { continue };
-            if first.origin().as_deref() != Some(rule.start()) {
+            if first.origin().as_deref() != Some(origin)
+                || path.is_some_and(|p| !first.matches_path(p))
+            {
                 continue;
             }
             ensure!(
@@ -175,9 +183,9 @@ impl Scope {
     }
     /// After registration, look up the native window by identity. Never
     /// search a second browser window by site or assume it still has focus.
-    fn pinned(rule: &Handoff, cursor: &Cursor) -> Result<Self> {
+    fn pinned(pid: u32, cursor: &Cursor) -> Result<Self> {
         let (handle, _) = cursor.stamp.split_once('.').context("missing window pin")?;
-        let app = Element::app(rule.pid)?;
+        let app = Element::app(pid)?;
         app.short_timeout();
         let mut same = app
             .windows()?
@@ -237,7 +245,8 @@ pub fn preflight(rule: &Handoff, cursor: &mut Cursor) -> Result<serde_json::Valu
             && cursor.binding == process::boot()?,
         "browser instance changed"
     );
-    let scope = complete_read(|| Scope::selection(rule))?;
+    let scope =
+        complete_read(|| Scope::selection(rule.pid, rule.start(), None, rule.unique_window))?;
     ax::begin_read();
     ensure!(!scope.first.busy(), "let the waiting page finish loading");
     let initial = inspect(&scope.first, rule)?;
@@ -281,7 +290,7 @@ pub fn verify(rule: &Handoff, cursor: &Cursor) -> Result<()> {
         "browser instance changed"
     );
     complete_read(|| {
-        let scope = Scope::pinned(rule, cursor)?;
+        let scope = Scope::pinned(rule.pid, cursor)?;
         ensure!(
             !scope.first.busy() && scope.first.origin().as_ref() == Some(&rule.origin),
             "original page unavailable"
@@ -307,13 +316,13 @@ struct Bound {
     page: Option<(Element, Observer)>,
 }
 impl Bound {
-    fn new(rule: &Handoff, cursor: &Cursor) -> Result<Self> {
+    fn new(pid: u32, cursor: &Cursor) -> Result<Self> {
         ensure!(
-            cursor.position == i64::try_from(process::birth(rule.pid)?)?
+            cursor.position == i64::try_from(process::birth(pid)?)?
                 && cursor.binding == process::boot()?,
             "browser instance changed"
         );
-        let scope = complete_read(|| Scope::pinned(rule, cursor))?;
+        let scope = complete_read(|| Scope::pinned(pid, cursor))?;
         let window = Observer::subscribe(
             &scope.window,
             &[
@@ -328,7 +337,7 @@ impl Bound {
         // application object. Ignore the notification payload entirely. Only
         // re-check the already pinned window and its original tab.
         let structure = Observer::subscribe(
-            &Element::app(rule.pid)?,
+            &Element::app(pid)?,
             &[
                 "AXUIElementDestroyed",
                 "AXLayoutComplete",
@@ -362,7 +371,7 @@ impl Bound {
             page: None,
         })
     }
-    fn check(&mut self, rule: &Handoff) -> Result<Option<Element>> {
+    fn selected_page(&mut self, origin: &str) -> Result<Option<Element>> {
         ax::begin_read();
         let Some(page) = self.scope.selected()? else {
             self.page = None;
@@ -385,9 +394,15 @@ impl Bound {
             )?;
             self.page = Some((page.clone(), obs));
         }
-        if page.origin().as_ref() != Some(&rule.origin) || page.busy() {
+        if page.origin().as_deref() != Some(origin) || page.busy() {
             return Ok(None);
         }
+        Ok(Some(page))
+    }
+    fn check(&mut self, rule: &Handoff) -> Result<Option<Element>> {
+        let Some(page) = self.selected_page(&rule.origin)? else {
+            return Ok(None);
+        };
         let candidate = inspect(&page, rule)?.result();
         if candidate.is_some()
             && (page.origin().as_ref() != Some(&rule.origin)

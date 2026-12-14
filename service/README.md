@@ -51,6 +51,10 @@ Il primo comando installa o verifica la skill principale e aggiunge i soli colle
 
 L’installazione non attiva monitoraggi. Mantieni il flusso nativo quando basta e gli orari concordati. Per una pratica in esame aspetta solo un segnale affidabile e verifica la decisione sul servizio ufficiale. Una ricevuta non equivale all’approvazione. Nella distribuzione completa trovi la guida in `docs/skill-links.md`.
 
+## Attendere un nuovo messaggio in una pagina web
+
+Se il sito aggiorna un contatore accessibile, limita la lettura a una scheda, un’origine, un percorso pubblico e un controllo. Verifica il valore con `web-badge-check` prima di usare `watch`. Al risveglio rileggi le conversazioni nell’account corretto. Il contatore può cambiare anche per altri motivi. La [guida ai contatori](../docs/web-badge.md) descrive i limiti, le pause e la prova locale.
+
 ## Riprendere dopo un login manuale
 
 Se una persona deve accedere, completare un CAPTCHA o verificare l’indirizzo email, scegli un controllo pubblico che comparirà nella scheda di partenza. Verifica il PID del browser, la finestra selezionata, l’origine HTTPS esatta e il nome del controllo. Servono le autorizzazioni di Accessibilità dell’host. Il servizio non le concede.

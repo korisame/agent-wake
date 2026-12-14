@@ -46,9 +46,17 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         )
     };
     let mut invalid = 0;
+    let mut paused_badges = 0;
     let events = Events::new()?;
     for j in &live {
+        let paused = matches!(j.source, Source::WebBadge(_))
+            && !j.emitted
+            && j.cursor.badge.is_none_or(|b| !b.available);
+        if paused {
+            paused_badges += 1;
+        }
         if j.worker == 0
+            || paused
             || j.phase == Phase::Starting
             || (j.phase == Phase::Dispatching && j.changed < now() - 950)
             || !report
@@ -106,6 +114,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         "mail_readers":live.iter().filter(|j|j.runtime.bridge).count(),
         "unfiltered":live.iter().filter(|j|j.runtime.bridge && j.runtime.unfiltered).count(),
         "registered":registered, "active":live.len(), "degraded":invalid,
+        "paused_web_badges":paused_badges,
         "lifecycle":{"beeper":hooks[0], "mail":hooks[1]},
         "attention":failed, "unhandled":unattended, "quarantined":quarantine,
         "codex":dispatch::codex_path(&store.home).is_ok(),

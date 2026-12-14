@@ -12,7 +12,7 @@ use core_foundation::{
         CFRunLoop, CFRunLoopRunResult, CFRunLoopSource, CFRunLoopSourceRef, kCFRunLoopDefaultMode,
     },
     string::{CFString, CFStringGetLength, CFStringRef},
-    url::{CFURL, CFURLCopyHostName, CFURLCopyScheme, CFURLGetPortNumber},
+    url::{CFURL, CFURLCopyHostName, CFURLCopyPath, CFURLCopyScheme, CFURLGetPortNumber},
 };
 use std::{cell::Cell, ffi::c_void, ptr, time::Duration};
 
@@ -179,6 +179,27 @@ impl Element {
             Some(u16::try_from(port).ok()?)
         };
         site(&scheme?, &host?, port)
+    }
+    pub fn matches_path(&self, expected: &str) -> bool {
+        let Some(u) = self.attr("AXURL").and_then(|v| v.downcast_into::<CFURL>()) else {
+            return false;
+        };
+        // SAFETY: u owns a live CFURL. Copy just the path, never the query or fragment.
+        let path = part(unsafe { CFURLCopyPath(u.as_concrete_TypeRef()) });
+        path.as_deref()
+            .and_then(agent_wake::web_badge::path_key)
+            .as_deref()
+            == Some(expected)
+    }
+    pub fn badge_count(&self, rule: &agent_wake::web_badge::WebBadge) -> Option<u32> {
+        if !rule.role.accepts(&self.role()?) {
+            return None;
+        }
+        let name = self
+            .text("AXTitle")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.text("AXDescription"))?;
+        rule.value(&name)
     }
     pub fn public_label(&self, role: &str) -> Option<(Role, String, Option<bool>)> {
         let kind = match role {

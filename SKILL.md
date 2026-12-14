@@ -31,6 +31,17 @@ Se una skill si ferma in attesa di un evento autorizzato, usa la fonte minima ch
 
 Per collegare altre skill personali su richiesta usa `agent-wake skills codex plan`, sostituendo il client con `agy`, `claude` o `hermes` ove serve. Esamina le proposte, usa `apply` per quelle pertinenti e verifica con `check`. Limita la scelta con `--only` usando le chiavi del piano. `remove` rimuove solo i blocchi gestiti integri. L’installazione non avvia monitoraggi.
 
+## Contatore di una casella web
+
+Se una chat autorizzata aggiorna un contatore accessibile e manca una fonte diretta affidabile, valuta `web-badge`. Verifica account, dati già letti e valore iniziale. Tieni la posta in arrivo selezionata in una finestra separata, senza conversazioni aperte che segnino subito i messaggi come letti. Usa il PID verificato del browser, l’origine HTTPS esatta, il percorso pubblico senza parametri e il nome del controllo senza numero. Evita nomi personali e indirizzi privati. Scegli il ruolo corretto fra `button`, `toggle` e `tab`.
+
+```sh
+agent-wake web-badge-check --pid "$pid" --unique-window --origin "$origine" --path "$percorso" --role toggle --label "$etichetta"
+agent-wake watch --target wait web-badge --pid "$pid" --unique-window --origin "$origine" --path "$percorso" --role toggle --label "$etichetta"
+```
+
+Confronta `count` con il valore visibile. Usa una sola registrazione, con `--target codex` se occorre riprendere direttamente la sessione verificata. In `show` controlla lettore, generazione, stato e `cursor.badge.available`. Se il contatore scompare o la scheda cambia, la copertura resta da verificare. Al ritorno verifica tutte le novità pertinenti dall’ultimo riscontro, anche se già lette. Il totale può includere altre conversazioni o restare uguale dopo letture simultanee. Gestisci solo il compito autorizzato, poi riattiva la stessa generazione con `rearm` o chiudila. Se la scheda originale è persa, verifica fonte e arretrati prima di sostituire l’attesa. Evita timer sovrapposti.
+
 ## Rientro da un passaggio manuale
 
 Mantieni il controllo dell’utente. Rispetta i passaggi di consegna, pausa e restituzione richiesti dal browser. Se un’interfaccia richiede il rientro esplicito della persona, non aggirarlo. Non risolvere il CAPTCHA, inserire codici o usare indizi sull’identità come prova del risultato. Non chiedere né acquisire password, OTP, cookie, link di verifica o screenshot dei campi.

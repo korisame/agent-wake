@@ -24,6 +24,7 @@ Use `sh verify.sh --benchmark` for latency work. Include the machine, build mode
 | Kernel subscriptions and delivery slots | `events.rs`, `listener.rs`, `observer.rs`, `worker.rs` |
 | Boot, process identity and diagnostics | `recovery.rs`, `health.rs`, `process.rs` |
 | Manual browser return, native accessibility reads and notification loop | `handoff.rs`, `return_ui/` |
+| Public browser counters, pinned reads, transitions and recovery | `web_badge.rs`, `return_ui/badge.rs`, `observer.rs` |
 | Message selection and optional lifecycle | `sources.rs`, `mail.rs`, `mailset.rs`, `client.rs` |
 | Isolated Mail helper | `bridge.rs`, `ipc.rs`, `mail_reader.rs` |
 | Journal and file sources | `journal.rs`, `turn.rs`, `usage.rs`, `artifact.rs` |

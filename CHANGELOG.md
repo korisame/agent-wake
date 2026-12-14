@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `web-badge` and `web-badge-check` for an increasing counter on a pinned browser page. Confirm changes using local Accessibility events, retain the last stable count across pauses and expose paused counters in `doctor`.
+
 - Add `beeper-requests` for a single account's synced message requests, including new chats. Inspect local queue IDs without registering a watch, or observe new arrivals with the existing delivery and rearm workflow. Only requests exposed by the bridge are visible.
 - Preserve blocked readers during a live upgrade while transferring their deadline ownership to the new listener.
 

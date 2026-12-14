@@ -30,6 +30,10 @@ The optional [handoff source](docs/handoff.md) needs a host trusted for [macOS A
 
 Treat every match as a request to recheck. Even a trusted origin can render user-controlled labels. Never infer the signed-in identity, challenge outcome or authority to act from the marker. Do not collect verification links, codes or passwords. Do not automate solving a CAPTCHA. Respect client handback and access rules. Inspect the actual account and task before continuing. A browser return is one-shot, time-limited and intentionally bound to the original browser instance.
 
+## Web counters
+
+The [web badge reader](docs/web-badge.md) shares the browser permission and pinning boundary. It compares the origin, a public path and the accessible names of controls of the requested role. Keep personal names, account identifiers, secrets and URLs with parameters out of commands. Browser state can change accounts within the same tab. Another conversation, a delayed sync or a misleading control can change the number. Check the account and the underlying records before acting. A count alone cannot establish the sender, delivery or authorization.
+
 ## Optional skill links
 
 The [skill planner](docs/skill-links.md) reads local Markdown as untrusted text. It neither evaluates the contents nor calls an agent. A plan can list private skill names. Redact those names before sharing a report. Review proposed edits and keep a copy of custom instructions. Run installation from a trusted source tree and build directory. Do not run other skill installers simultaneously.

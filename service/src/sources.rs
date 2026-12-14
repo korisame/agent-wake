@@ -66,6 +66,8 @@ pub enum Source {
     Turn(crate::turn::Turn),
     /// A public control appears after a human step in one browser tab. Read-only.
     Handoff(Box<crate::handoff::Handoff>),
+    /// A stable increase in a public counter in one selected browser tab.
+    WebBadge(Box<crate::web_badge::WebBadge>),
     /// One exit of an already running process of the current user. Does not report success.
     Process {
         #[arg(long)]
@@ -91,6 +93,8 @@ pub struct Cursor {
     pub recent: Vec<String>,
     #[serde(default)]
     pub matches: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<crate::web_badge::Reading>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub awaiting_labels: Vec<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,6 +244,7 @@ impl Source {
             Self::Artifact { .. } => "artifact",
             Self::Turn(_) => "turn",
             Self::Handoff(_) => "handoff",
+            Self::WebBadge(_) => "web_badge",
             Self::Process { .. } => "process",
             Self::Mail { .. } | Self::MailSet(_) => "mail",
             Self::Beeper { .. } => "beeper",
@@ -270,6 +275,7 @@ impl Source {
             Self::MailSet(filter) => filter.normalize()?,
             Self::BeeperRequests { account } => crate::requests::validate(account)?,
             Self::Handoff(rule) => rule.normalize()?,
+            Self::WebBadge(rule) => rule.normalize()?,
             Self::Turn(turn) => turn.normalize()?,
             Self::Process { pid } => {
                 ensure!((2..=i32::MAX as u32).contains(pid), "invalid process ID")
@@ -327,8 +333,8 @@ impl Source {
     }
     pub fn subscribe(&self, home: &Path, cur: &Cursor, ev: &mut Events) -> Result<()> {
         ensure!(
-            !matches!(self, Self::Handoff(_)),
-            "handoff requires its original reader"
+            !matches!(self, Self::Handoff(_) | Self::WebBadge(_)),
+            "browser source requires its original reader"
         );
         if let Self::Turn(turn) = self {
             return turn.subscribe(home, cur, ev);
@@ -354,6 +360,9 @@ impl Source {
         Ok(())
     }
     pub fn snapshot(&self, home: &Path, after: Option<i64>) -> Result<Cursor> {
+        if let Self::WebBadge(rule) = self {
+            return crate::process::snapshot(rule.pid);
+        }
         if let Self::Handoff(rule) = self {
             return crate::process::snapshot(rule.pid);
         }

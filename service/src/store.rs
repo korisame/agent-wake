@@ -307,7 +307,10 @@ impl Store {
         if matches!(j.target, Target::Agy | Target::Hermes)
             || matches!(
                 j.source,
-                Source::CodexUsage { .. } | Source::Turn(_) | Source::Handoff(_)
+                Source::CodexUsage { .. }
+                    | Source::Turn(_)
+                    | Source::Handoff(_)
+                    | Source::WebBadge(_)
             )
             || matches!(
                 j.source,
@@ -422,15 +425,19 @@ impl Store {
         j.check_chain(&active)?;
         ensure!(j.phase.active() || active.len() < 64, "watch limit reached");
         ensure!(
-            !active
-                .iter()
-                .any(|other| other.id != j.id && other.source == j.source),
+            !active.iter().any(|other| other.id != j.id
+                && (other.source == j.source
+                    || matches!(j.source, Source::WebBadge(_)) && other.overlaps(j))),
             "source in use"
         );
         j.phase = Phase::Starting;
         j.emitted = false;
         j.generation = j.generation.checked_add(1).context("generation overflow")?;
         j.cursor.matches.clear();
+        if let Some(badge) = j.cursor.badge.as_mut() {
+            badge.previous = None;
+            badge.available = false;
+        }
         if let Some(requests) = &mut j.cursor.requests {
             requests.pending_without_message.clear();
             requests.messages_only = j.delivery.is_some();

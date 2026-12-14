@@ -18,6 +18,7 @@ docs/quiet.md
 docs/recipes.md
 docs/skill-links.md
 docs/technical-disclosure.md
+docs/web-badge.md
 service/.gitignore
 service/Cargo.lock
 service/Cargo.toml
@@ -65,6 +66,7 @@ service/src/quiet.rs
 service/src/recovery.rs
 service/src/requests.rs
 service/src/return_ui/ax.rs
+service/src/return_ui/badge.rs
 service/src/return_ui/mod.rs
 service/src/return_ui/reader.rs
 service/src/routine.rs
@@ -77,6 +79,7 @@ service/src/store.rs
 service/src/tests.rs
 service/src/turn.rs
 service/src/usage.rs
+service/src/web_badge.rs
 service/src/worker.rs
 service/tests/antigravity.sh
 service/tests/artifact.rs

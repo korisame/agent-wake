@@ -22,6 +22,36 @@ fn reject(args: &[&str], reason: &str) -> Result<()> {
 }
 
 #[test]
+fn reject_private_counter_inputs_without_echoing_them() -> Result<()> {
+    for (key, value, reason) in [
+        (
+            "--origin",
+            "https://private-return@example.org",
+            "exact HTTPS origin",
+        ),
+        ("--path", "/inbox?private-return", "public path"),
+        ("--label", "private-return@example.org", "public label"),
+        ("--label", "private-return 12", "omit the current count"),
+    ] {
+        let mut args = [
+            "web-badge-check",
+            "--pid",
+            "2",
+            "--origin",
+            "https://example.org",
+            "--path",
+            "/inbox",
+            "--label",
+            "Unread",
+        ];
+        let idx = args.iter().position(|p| *p == key).unwrap();
+        args[idx + 1] = value;
+        reject(&args, reason)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn refuse_ambiguous_or_sensitive_inputs() -> Result<()> {
     for origin in [
         "https://example.org/secret?private-return",

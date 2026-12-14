@@ -91,10 +91,24 @@ const PAGE: &str = r#"<!doctype html><meta charset="UTF-8">
 <title>Agent Wake local test</title>
 <h1>Local browser test</h1><p>No sign-in or interaction needed.</p>
 <button id=pending>Waiting locally</button><section></section>
+<div id=badges><input type=checkbox aria-label="Local unread 3"></div>
 <script>
 const output = document.querySelector('section'), p = document.getElementById('pending');
+const badges = document.getElementById('badges'), original = location.pathname;
 const events = new EventSource('./events');
 events.onmessage = event => {
+  if (event.data.startsWith('badge ')) {
+    const [,count,mode] = event.data.split(' ');
+    const path = mode === 'wrong' ? './different' : original;
+    if (location.pathname !== path) history.replaceState(null, '', path + location.search + location.hash);
+    const node = badges.firstElementChild;
+    while (badges.children.length > 1) badges.lastElementChild.remove();
+    node.setAttribute('aria-label', 'Local unread ' + count);
+    if (mode === 'ambiguous') badges.append(node.cloneNode());
+    if (mode === 'replace') node.replaceWith(node.cloneNode());
+    if (mode !== 'silent') document.title = 'Agent Wake local test ' + count;
+    return;
+  }
   if (event.data === 'next') { location.assign('LOCAL_DESTINATION'); return; }
   const active = event.data === 'ready';
   p.hidden = active;
@@ -110,6 +124,18 @@ struct Page {
 }
 impl Page {
     fn open(self) -> Result<(String, Safari, TcpStream)> {
+        if std::env::var_os("AGENT_WAKE_TEST_OPEN_MANUALLY").is_some() {
+            eprintln!(
+                "Open this synthetic URL in its own Safari window. Close it after the test. {}",
+                self.url
+            );
+            let stream = self.loaded.join().expect("page thread panicked")?;
+            return Ok((
+                self.origin,
+                Safari(self.url, String::new(), String::new()),
+                stream,
+            ));
+        }
         let reserved = match std::env::var_os("AGENT_WAKE_TEST_SAFARI_WINDOW") {
             None => "0".to_owned(),
             Some(value) => {
@@ -136,11 +162,16 @@ fn local_page(destination: Option<&Page>) -> Result<Page> {
     let origin = format!("http://{}", http.local_addr()?);
     let prefix = format!("/{}/", uuid::Uuid::new_v4());
     let url = format!("{origin}{prefix}test?discard_marker=fixture#ignored");
+    let timeout = if std::env::var_os("AGENT_WAKE_TEST_OPEN_MANUALLY").is_some() {
+        120
+    } else {
+        10
+    };
     let page = PAGE.replace("LOCAL_DESTINATION", destination.map_or("./", |p| &p.url));
     let loaded = thread::spawn(move || -> Result<TcpStream> {
         let events = agent_wake::events::Events::new()?;
         events.readable(&http)?;
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(timeout);
         while Instant::now() < end && events.wait(end.saturating_duration_since(Instant::now()))? {
             let (mut client, _) = http.accept()?;
             client.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -387,5 +418,141 @@ fn exact_return_origin_and_disabled_button() -> Result<()> {
         );
         window.close()?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires running Safari, Accessibility, test window and installed Codex CLI"]
+fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
+    let pid = safari()?;
+    let (_tmp, h, cli, model) = fixture()?;
+    let page = local_page(None)?;
+    let path = page
+        .url
+        .strip_prefix(&page.origin)
+        .unwrap()
+        .split('?')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (origin, mut window, mut changes) = page.open()?;
+    let args = [
+        "--pid",
+        &pid,
+        "--origin",
+        &origin,
+        "--path",
+        &path,
+        "--unique-window",
+        "--role",
+        "toggle",
+        "--label",
+        "Local unread",
+    ];
+    let check = [&["web-badge-check"][..], &args].concat();
+    let arm = [&["watch", "--target", "wait", "web-badge"][..], &args].concat();
+    wait_until(|| support::run(&h, &check).is_ok_and(|v| v["count"] == 3))?;
+    let (worker, anchor) = support::first(
+        &h,
+        &["watch", "--target", "wait", "signal", "keep-test-service"],
+    )?;
+    let reg = support::run(&h, &arm)?;
+    let id = reg["id"].as_str().context("missing id")?;
+    let read = || support::run(&h, &["show", id]);
+    assert_eq!(reg["state"], "armed");
+    assert_eq!(support::run(&h, &arm)?["id"], id);
+    let persisted = read()?.to_string();
+    for text in [&origin, &path, "Local unread", "discard_marker", "fixture"] {
+        ensure!(!persisted.contains(text), "unredacted browser state");
+    }
+    let old = read()?["worker"].clone();
+    drop(worker);
+    let _service = support::start(&h)?;
+    wait_until(|| read().is_ok_and(|j| j["worker"] != old && j["phase"] == "armed"))?;
+    let available = |want: bool| {
+        wait_until(|| {
+            read().is_ok_and(|j| j["cursor"]["badge"]["available"] == want && j["phase"] == "armed")
+        })
+    };
+    for mode in ["wrong", "ambiguous"] {
+        writeln!(changes, "data: badge 17 {mode}\n")?;
+        available(false).with_context(|| format!("failed to reject {mode}"))?;
+        assert_eq!(read()?["cursor"]["badge"]["count"], 3);
+        writeln!(changes, "data: badge 3 replace\n")?;
+        available(true).context("counter did not recover")?;
+    }
+    writeln!(changes, "data: badge 1 replace\n")?;
+    wait_until(|| {
+        read().is_ok_and(|j| j["cursor"]["badge"]["count"] == 1 && j["phase"] == "armed")
+    })
+    .context("drop was not recorded")?;
+    writeln!(changes, "data: badge 5\n\ndata: badge 8\n")?;
+    let consume = |generation| {
+        support::run(
+            &h,
+            &["await", id, "--generation", generation, "--timeout", "9"],
+        )
+    };
+    assert_eq!(consume("1")?["state"], "matched");
+    let first = read()?;
+    assert_eq!(first["cursor"]["badge"]["previous"], 1);
+    assert_eq!(first["cursor"]["badge"]["count"], 8);
+    writeln!(changes, "data: badge 9\n")?;
+    let resume = |g| support::run(&h, &["rearm", id, "--generation", g]);
+    assert_eq!(resume("1")?["generation"], 2);
+    assert_eq!(consume("2")?["state"], "matched");
+    assert_eq!(read()?["cursor"]["badge"]["count"], 9);
+    assert!(resume("1").is_err());
+    assert_eq!(resume("2")?["state"], "armed");
+    support::run(&h, &["stop", id, "--generation", "3"])?;
+    assert!(read().is_err());
+
+    let server = thread::spawn(move || -> Result<()> {
+        for marker in ["LOCAL_SEED", "Agent Wake |"] {
+            let (stream, _) = model.accept()?;
+            let body = request(&stream)?;
+            ensure!(body.contains(marker), "unexpected model input");
+            for secret in [
+                "Local unread",
+                "discard_marker",
+                "Local browser test",
+                "127.0.0.1:",
+            ] {
+                ensure!(!body.contains(secret), "page data leaked");
+            }
+            reply(stream)?;
+        }
+        Ok(())
+    });
+    let tid = seed(&h, &cli)?;
+    let direct = [
+        &["watch", "--target", "codex", "--session", &tid, "web-badge"][..],
+        &args,
+    ]
+    .concat();
+    let job = support::run(&h, &direct)?;
+    let id = job["id"].as_str().context("missing direct ID")?;
+    writeln!(changes, "data: badge 12 silent\n")?;
+    let result = support::run(&h, &["await", id, "--generation", "1", "--timeout", "22"])?;
+    assert_eq!(result["session"], tid);
+    assert_eq!(result["state"], "resumed");
+    server.join().expect("local model thread panicked")?;
+    support::run(&h, &["finish", id, "--generation", "1"])?;
+    support::run(
+        &h,
+        &[
+            "stop",
+            anchor["id"].as_str().context("anchor")?,
+            "--generation",
+            "1",
+        ],
+    )?;
+    ensure!(
+        support::command(&h, &["list", "--all"])
+            .output()?
+            .stdout
+            .is_empty()
+    );
+    window.close()?;
     Ok(())
 }

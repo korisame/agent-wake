@@ -94,7 +94,7 @@ pub fn site(scheme: &str, host: &str, port: Option<u16>) -> Option<String> {
         &format!("{scheme}://{host}:{}", port.unwrap_or(443)),
     ))
 }
-fn parse_origin(x: &str) -> Option<String> {
+pub(crate) fn parse_origin(x: &str) -> Option<String> {
     let x = x.strip_suffix('/').unwrap_or(x);
     let (s, h) = x.split_once("://")?;
     let (h, p) = match h.split_once(':') {

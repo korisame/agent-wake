@@ -59,6 +59,7 @@ Look for `"state":"matched"`, `"ending":"completed"` and a final `removed` line.
 | A person replies | `beeper` | Filter by account, room and optional sender. Supports networks synced by Beeper Desktop. |
 | A message request arrives | [`beeper-requests`](docs/recipes.md#synced-message-requests) | Observe new requests on one account, including previously unknown rooms. Coverage depends on the bridge. |
 | Someone completes a manual step | [`handoff`](docs/handoff.md) | Observe a new public control in the original browser tab. Leave login, CAPTCHA and email confirmation to the person. |
+| A web inbox updates | [`web-badge`](docs/web-badge.md) | Observe a stable increase in one visible counter. Check the actual conversations on wake. |
 | An email arrives | `mail`, `mail-set` | Bind one account and handle physical folders and late Gmail labels. |
 | A local agent finishes its turn | `turn` | Observe a final record from a supported client without storing its reply text. |
 | A Codex usage window reaches a threshold | `codex-usage` | Observe new usage samples in one thread. The adapter has no redemption action. |

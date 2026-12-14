@@ -10,6 +10,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
     let mut progress: Option<(u32, Cursor)> = None;
     let mut settle = false;
     let mut pinned: Option<return_ui::Reader> = None;
+    let mut badge: Option<return_ui::badge::Reader> = None;
     loop {
         let mut ev = Events::new()?;
         let mut j = match store.observed(&id, &mut ev) {
@@ -77,6 +78,17 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
             delay = delay.min(i64::from(n));
         }
         let observed = (|| -> Result<bool> {
+            if let Source::WebBadge(rule) = &j.source {
+                let reader = match &mut badge {
+                    Some(live) => live,
+                    None => badge.insert(return_ui::badge::Reader::start(
+                        rule,
+                        &j.cursor,
+                        Duration::from_secs(delay as u64),
+                    )?),
+                };
+                return reader.check(rule, &mut j.cursor, &ev);
+            }
             if let Source::Handoff(rule) = &j.source {
                 let reader = match &mut pinned {
                     Some(live) => live,
@@ -145,6 +157,38 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 j.retry = 0;
                 j.fault = None;
             }
+            Err(_) if matches!(j.source, Source::WebBadge(_)) => {
+                // A busy browser can interrupt AX IPC during a window change.
+                // Rebind *only* to the saved pin and keep the last stable count.
+                // Stop immediately for a changed browser or revoked permission.
+                badge = None;
+                if let Some(b) = &mut j.cursor.badge {
+                    b.available = false;
+                }
+                let Source::WebBadge(rule) = &j.source else {
+                    unreachable!()
+                };
+                let time = now();
+                if let Some(&backoff) = [2, 6, 20, 60].get(j.attempts)
+                    && until > time
+                    && return_ui::badge::can_recover(rule, &j.cursor)
+                {
+                    j.phase = Phase::Retrying;
+                    j.retry = time + backoff;
+                    delay = (until - time).min(backoff);
+                    j.attempts += 1;
+                    j.fault = Some("reconnecting to pinned counter".into());
+                } else {
+                    j.phase = if until <= time {
+                        Phase::Expired
+                    } else {
+                        Phase::NeedsHost
+                    };
+                    j.reader = None;
+                    j.runtime.birth = None;
+                    j.fault = Some("counter unavailable, check original browser and tab".into());
+                }
+            }
             Err(_) if j.needs_original_page() => {
                 j.phase = if until <= now() {
                     Phase::Expired
@@ -210,6 +254,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
             return Ok(());
         }
         if j.emitted || before.generation != j.generation {
+            badge = None;
             continue;
         }
         let mut duration = Duration::from_secs(delay as u64);

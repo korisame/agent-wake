@@ -1,0 +1,59 @@
+# Wait for an inbox counter
+
+Use this source when an authorized web inbox updates a single accessible counter and you cannot rely on a native message event. A rise requests an inbox review. It can include unrelated conversations, and a simultaneous read can hide an arrival. Prefer a message index when you need every message.
+
+## Choose the page
+
+1. Use a trusted host that already has macOS Accessibility access. Check the account, recent messages, browser process and window. Review existing unread items before arming.
+2. Keep the inbox selected in a window of its own. Another window can have focus. Avoid leaving a conversation selected if the site marks arrivals as read immediately.
+3. Identify the exact public label, role, HTTPS origin and public path. For a toggle named `Unread 3`, use `--label Unread --role toggle`. The other roles are `button` and `tab`. Use the accessible name in the site's current language. A bare label counts as zero. A number needs a space before it and up to six decimal digits. A saturated display such as `99+` is unsuitable.
+4. Use public selectors only. The path starts with a slash and uses ASCII letters, digits, slash, dot, underscore, hyphen or tilde. Omit query parameters and fragments. An inbox whose identity depends on these, or whose path contains confidential data, needs another source.
+
+## Register once
+
+In this example the selected page is the only window at the example origin and path. Replace every selector with verified values. Omit `--unique-window` to start from the focused window instead. Use the PID of the chosen browser.
+
+```sh
+pid=$(pgrep -x Safari)
+set -- --pid "$pid" --unique-window --origin https://example.org \
+  --path /messages/inbox --role toggle --label Unread
+agent-wake web-badge-check "$@"
+```
+
+Verify that the returned count matches the visible counter. This check leaves no watch. For a caller that stays open, register and confirm the reader, generation and `counter_available`.
+
+```sh
+arm=$(agent-wake watch --target wait web-badge "$@")
+id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
+gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
+agent-wake show "$id"
+agent-wake await "$id" --generation "$gen" --timeout 3600
+```
+
+Use `--target codex` instead of `--target wait` for direct return to an already verified Codex session. Add an absolute `--until` before the source to set a deadline. A caller timeout leaves the watch registered.
+
+## When it changes
+
+Read `show` and verify ID, generation, session and phase. Compare `cursor.badge.previous` and `cursor.badge.count`. Confirm the account and review all relevant activity since the last verified item, including messages already read. Track stable message references in the private case. Only the original task can authorize a reply or another action.
+
+For another arrival, use `agent-wake rearm "$id" --generation "$gen"`. Keep the new generation. Check for arrivals during review, especially if the aggregate returned to the same value. Use `finish` when done or `stop` to cancel. Verify removal with `list --all`.
+
+## Visibility and recovery
+
+The reader subscribes to native Accessibility events before comparing the current state with its saved count. It coalesces changes, confirms an increase for at least half a second and waits two seconds before lowering its baseline. A burst can produce one wake. It never opens a page, reloads a site, reads a browser profile or requests notification forwarding. State contains counts, comparison fingerprints and technical references. Predictable fingerprints can be guessed. Keep state and command history private.
+
+Switching tabs, navigating away or losing the control can suspend coverage. Inspect `cursor.badge.available` and `doctor`'s `paused_web_badges`. A pause preserves the last count. On an interrupted local read the reader makes bounded reconnection attempts against the saved browser process, login, window and tab or document. A closed browser or missing original pin needs review. Use `recover` from an authorized host only when the same pin is still valid. Otherwise reconcile the inbox, stop the old registration and bind the new one.
+
+The page must remain synchronized and the Mac must be awake for live observation. Some sites suppress updates in background windows or omit accessibility events. A frozen page can still display a valid counter. Test a real arrival before relying on coverage. The reader cannot reconstruct a count which rose and fell while the page or host was unavailable.
+
+## Reproduce the local test
+
+From `service/`, use a running Safari, an authorized Accessibility host and an installed Codex CLI. The optional test uses a disposable local Codex home, a loopback page and a simulated model. With the following option, open the printed URL in a dedicated Safari window and close it after the test. Without it, the existing [Safari test harness](handoff.md#reproduce-the-browser-tests) manages a disposable window.
+
+```sh
+AGENT_WAKE_TEST_OPEN_MANUALLY=1 cargo test --locked --release \
+  --features browser-tests --test codex browser::web_badge_arrival_rearm_and_delivery \
+  -- --ignored --nocapture --test-threads=1
+```
+
+The test checks scoped matching, ambiguity, a lower baseline, a burst, rearm, cancellation, listener restart and delivery to the original isolated Codex thread. It also changes the accessible name without changing the page title.

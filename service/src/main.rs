@@ -69,6 +69,8 @@ enum Action {
     Quiet(routine::Options),
     /// Check a public waiting state and pin strength without registering a watch.
     HandoffCheck(Box<agent_wake::handoff::Handoff>),
+    /// Check the counter and tab pin without registering a watch.
+    WebBadgeCheck(Box<agent_wake::web_badge::WebBadge>),
     /// Check that a delivered return still holds in the original tab. Never consumes it.
     HandoffVerify {
         id: String,
@@ -314,6 +316,14 @@ impl Job {
         Ok(())
     }
     fn overlaps(&self, other: &Job) -> bool {
+        if let (Source::WebBadge(a), Source::WebBadge(b)) = (&self.source, &other.source) {
+            return a.pid == b.pid
+                && a.label == b.label
+                && a.role == b.role
+                && a.origin == b.origin
+                && a.path == b.path
+                && self.cursor.stamp == other.cursor.stamp;
+        }
         if let (Source::Handoff(a), Source::Handoff(b)) = (&self.source, &other.source) {
             // A caller cannot start redundant readers for one human step by
             // changing the timeout, pending label, or selection strategy.
@@ -366,6 +376,9 @@ impl Job {
     fn check_identity(&self) -> Result<()> {
         uuid(&self.id)?;
         self.validate_quiet()?;
+        if let Source::WebBadge(rule) = &self.source {
+            rule.validate()?;
+        }
         if let Source::Handoff(rule) = &self.source {
             rule.validate()?;
             ensure!(
@@ -449,6 +462,9 @@ fn uuid(id: &str) -> Result<String> {
 }
 fn receipt(j: &Job) -> serde_json::Value {
     let mut data = serde_json::json!({"id":j.id,"target":j.target,"session":j.session,"state":j.phase,"generation":j.generation,"until":j.until,"worker":j.worker,"changed":j.changed,"fault":j.fault,"reader":j.reader,"ending":j.cursor.ending});
+    if let Some(badge) = j.cursor.badge {
+        data["counter_available"] = badge.available.into();
+    }
     if let Some(q) = &j.cursor.quiet {
         data["quiet"] = serde_json::json!({"rules":q.count(),"skipped":q.skipped,"cycles":q.cycles,
             "unfiltered":j.runtime.bridge && j.runtime.unfiltered});
@@ -555,6 +571,12 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
+    if let Action::WebBadgeCheck(mut rule) = args.command {
+        rule.normalize()?;
+        let mut cursor = Source::WebBadge(rule.clone()).snapshot(Path::new("/"), None)?;
+        output!("{}", return_ui::badge::preflight(&rule, &mut cursor)?);
+        return Ok(());
+    }
     if let Action::HandoffCheck(mut rule) = args.command {
         rule.normalize()?;
         let source = Source::Handoff(rule.clone());
@@ -590,7 +612,10 @@ fn main() -> Result<()> {
     let store = Store::new(home.clone())?;
     match args.command {
         Action::Quiet(options) => return routine::edit(&store, options),
-        Action::Skills(_) | Action::HandoffCheck(_) | Action::BeeperRequests { .. } => {
+        Action::Skills(_)
+        | Action::HandoffCheck(_)
+        | Action::WebBadgeCheck(_)
+        | Action::BeeperRequests { .. } => {
             unreachable!()
         }
         Action::Doctor { wait } => return health::doctor(&store, Duration::from_secs(wait)),
@@ -757,6 +782,9 @@ fn main() -> Result<()> {
             }
             if let Source::Handoff(rule) = &job.source {
                 return_ui::preflight(rule, &mut job.cursor)?;
+            }
+            if let Source::WebBadge(rule) = &job.source {
+                return_ui::badge::preflight(rule, &mut job.cursor)?;
             }
             // Use one identity when Beeper exposes both a numeric chat and a Matrix room.
             if let Source::Beeper { chat, .. } = &mut job.source {
