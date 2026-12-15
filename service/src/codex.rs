@@ -158,9 +158,13 @@ impl Receipt {
 // must drain. A persistent external writer can still receive a skill item.
 // Never unlink the lock on release: another process may be waiting on its
 // inode. Keep this gate separate from state.lock so the handler can rearm.
-fn writer_gate(store: &Store, session: &str) -> Result<store::Guard> {
-    let digest = hex::encode(Sha256::digest(uuid(session)?.as_bytes()));
-    store.lock(&format!("codex-{digest}.lock"))
+fn writer_gate(store: &Store, job: &Job) -> Result<Option<store::Guard>> {
+    let digest = hex::encode(Sha256::digest(uuid(&job.session)?.as_bytes()));
+    let key = format!("codex-{digest}.lock");
+    if job.codex_idle_only {
+        return store.try_lock(&key);
+    }
+    store.lock(&key).map(Some)
 }
 
 fn current_dispatch(store: &Store, job: &Job) -> Result<()> {
@@ -174,46 +178,86 @@ fn current_dispatch(store: &Store, job: &Job) -> Result<()> {
 
 // Only initialize and resume in this step. A failure here can be recovered
 // without replaying an event. Don't hold the state lock during an RPC.
-fn prepare(store: &Store, job: &Job) -> Result<(Rpc, Route, Value)> {
+fn prepare(store: &Store, job: &Job) -> Result<(Rpc, Route)> {
     current_dispatch(store, job)?;
     let mut rpc = Rpc::open(&store.home, &job.cwd)?;
     rpc.write(&json!({"method":"thread/resume","id":2,"params":{"threadId":job.session,"excludeTurns":true}}))?;
     let route = route(&rpc.response(2)?, &job.session)?;
-    let request = match route {
-        Route::Tool => tool_request(job),
-        Route::Skill => skill_request(job, &skill_path(&store.home)?),
-    };
     dispatch::validate(&store.home, job)?;
     current_dispatch(store, job)?;
-    Ok((rpc, route, request))
+    Ok((rpc, route))
 }
 pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
-    use dispatch::Outcome::{CodexQueued, State};
+    use dispatch::Outcome::State;
     let store = Store::new(home.to_owned())?;
-    if foreground::deliver(&store, job)? {
-        return Ok(State(Phase::Matched));
+    let start = Instant::now();
+    let end = start + Duration::from_secs(900);
+    let busy_until = start + Duration::from_secs(720);
+    let mut delay = Duration::from_secs(2);
+    loop {
+        let mut changes = Events::new()?;
+        if store.observed(&job.id, &mut changes).ok().as_ref() != Some(job) {
+            return Ok(State(Phase::NeedsHost));
+        }
+        if let Some(outcome) = send_once(&store, job, end)? {
+            return Ok(outcome);
+        }
+        let remaining = busy_until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(State(Phase::NeedsHost));
+        }
+        let until_watch_expires = job.until.map_or(remaining, |until| {
+            Duration::from_secs(until.saturating_sub(now()).max(0) as u64)
+        });
+        // Retry delivery of the saved event. No source reads or queued
+        // prompts occur here. The writer gate is free between attempts.
+        changes.wait(delay.min(remaining).min(until_watch_expires))?;
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+fn send_once(store: &Store, job: &Job, end: Instant) -> Result<Option<dispatch::Outcome>> {
+    use dispatch::Outcome::{CodexQueued, State};
+    if foreground::deliver(store, job)? {
+        return Ok(Some(State(Phase::Matched)));
     }
     // Declare this before the RPC. Reverse drop order guarantees EOF and
     // process exit before another local writer can resume this session.
-    let Ok(_writer) = writer_gate(&store, &job.session) else {
-        return Ok(State(Phase::NeedsHost));
-    };
     if job.until.is_some_and(|until| until <= now()) {
-        return Ok(State(Phase::Expired));
+        return Ok(Some(State(Phase::Expired)));
     }
-    let Ok((mut rpc, route, request)) = prepare(&store, job) else {
-        return Ok(State(Phase::NeedsHost));
+    let _writer = match writer_gate(store, job) {
+        Ok(Some(held)) => held,
+        Ok(None) => return Ok(None),
+        Err(_) => return Ok(Some(State(Phase::NeedsHost))),
+    };
+    let Ok((mut rpc, route)) = prepare(store, job) else {
+        return Ok(Some(State(Phase::NeedsHost)));
     };
     if job.until.is_some_and(|until| until <= now()) {
-        return Ok(State(Phase::Expired));
+        return Ok(Some(State(Phase::Expired)));
     }
     // A local consumer may have arrived during resume or writer contention.
-    if foreground::deliver(&store, job)? {
-        return Ok(State(Phase::Matched));
+    if foreground::deliver(store, job)? {
+        return Ok(Some(State(Phase::Matched)));
     }
-    if route == Route::Tool {
-        rpc.allow_turn()
-    }
+    let request = match route {
+        Route::Skill if job.codex_idle_only => return Ok(None),
+        Route::Skill => {
+            let Ok(path) = skill_path(&store.home) else {
+                return Ok(Some(State(Phase::NeedsHost)));
+            };
+            skill_request(job, &path)
+        }
+        Route::Tool => {
+            rpc.allow_turn(if job.codex_idle_only {
+                end
+            } else {
+                Instant::now() + Duration::from_secs(900)
+            });
+            tool_request(job)
+        }
+    };
     // Once bytes may have crossed the pipe, never send a fallback request.
     rpc.write(&request)?;
     if route == Route::Skill {
@@ -225,11 +269,11 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
         let id = response["result"]["queuedSubmission"]["id"]
             .as_str()
             .context("missing submission")?;
-        return Ok(CodexQueued(id.to_owned()));
+        return Ok(Some(CodexQueued(id.to_owned())));
     }
     let mut receipt = Receipt::default();
     while !receipt.observe(&rpc.read()?, job)? {}
-    Ok(State(Phase::Resumed))
+    Ok(Some(State(Phase::Resumed)))
 }
 
 fn selected_ticket(turn: &Value, path: &Path) -> Result<String> {

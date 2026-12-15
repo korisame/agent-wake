@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an opt-in Codex delivery mode that retains an event while the thread is busy and never submits a queued skill. An active waiter in the original session can still receive the event.
+
 - Let the original Codex session review and replace a closed browser tab on one blocked web counter without replacing the watch or absorbing new arrivals. Ordinary recovery keeps its original tab binding.
 
 - Deliver a Codex event directly to an open turn waiting on the same watch and generation. When the event arrives first, a same-session acknowledgement can retire the exact pending skill. Preserve user input and other sessions.

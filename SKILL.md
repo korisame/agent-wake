@@ -68,6 +68,8 @@ Solo se hai verificato che il titolo pubblico scorre in modo continuo quando il 
 
 Se una scheda dedicata è stata chiusa e il browser è ancora lo stesso, verifica prima account, arretrati e totale nella finestra sostitutiva. Per un `web-badge` di Codex con `--unique-window` in `needs_host`, dalla sessione di origine esegui `agent-wake rebind-web "$id" --generation "$gen"`. L’anteprima lascia tutto invariato. Controlla ID, generazione e `count` rispetto alla casella appena verificata. Solo dopo ripeti con `--confirm "$impronta"`, usando il campo `confirm` dell’anteprima. Se cambia qualcosa riconcilia di nuovo. Controlla `show` e `doctor`. Un aumento può produrre subito un evento. Su una scheda ancora valida usa `recover` come prima.
 
+Con Codex, se vuoi evitare voci generate da Agent Wake nella coda della chat occupata, registra l’attesa con `watch --target codex --codex-idle-only`. Su un esito già verificato, dalla stessa sessione puoi attivarlo quando usi `rearm "$id" --generation "$gen" --codex-idle-only`. Se un turno della stessa chat è già in attesa con `await`, riceve l’evento direttamente. Negli altri casi Agent Wake conserva il segnale e attende un turno disponibile per un massimo di dodici minuti. Se la disponibilità non torna, lo stato richiede verifica.
+
 ## Rientro da un passaggio manuale
 
 Mantieni il controllo dell’utente. Rispetta i passaggi di consegna, pausa e restituzione richiesti dal browser. Se un’interfaccia richiede il rientro esplicito della persona, non aggirarlo. Non risolvere il CAPTCHA, inserire codici o usare indizi sull’identità come prova del risultato. Non chiedere né acquisire password, OTP, cookie, link di verifica o screenshot dei campi.

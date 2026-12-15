@@ -38,6 +38,8 @@ agent-wake await "$id" --generation "$gen" --timeout 3600
 
 Use `--target codex` instead of `--target wait` for direct return to an already verified Codex session. Add an absolute `--until` before the source to set a deadline. A caller timeout leaves the watch registered.
 
+Add `--codex-idle-only` to `watch --target codex` to keep the event with Agent Wake while the thread is occupied. The same option on `rearm` requires the original session and generation. An existing foreground waiter still receives the event directly. Otherwise Agent Wake retries only delivery for up to twelve minutes, bounded by the watch deadline. A result marked `needs_host` still requires review.
+
 ## When it changes
 
 Read `show` and verify ID, generation, session and phase. Compare `cursor.badge.previous` and `cursor.badge.count`. Confirm the account and review all relevant activity since the last verified item, including messages already read. Track stable message references in the private case. Only the original task can authorize a reply or another action.

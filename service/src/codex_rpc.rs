@@ -67,8 +67,8 @@ impl Rpc {
         rpc.write(&json!({"method":"initialized"}))?;
         Ok(rpc)
     }
-    pub fn allow_turn(&mut self) {
-        self.end = Instant::now() + Duration::from_secs(900);
+    pub fn allow_turn(&mut self, end: Instant) {
+        self.end = end;
     }
     pub fn write(&mut self, data: &Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(data)?;

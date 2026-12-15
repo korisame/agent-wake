@@ -101,6 +101,10 @@ fn wait_until(mut ok: impl FnMut() -> bool) -> Result<()> {
 }
 
 fn arm(h: &Path, thread: &str, state: &str) -> Result<(String, Running)> {
+    arm_with(h, thread, state, &[])
+}
+
+fn arm_with(h: &Path, thread: &str, state: &str, options: &[&str]) -> Result<(String, Running)> {
     let until = (std::time::UNIX_EPOCH.elapsed()?.as_secs() + 65).to_string();
     let child = command(h, Path::new(AW))
         .current_dir(h.join("Documents"))
@@ -112,9 +116,9 @@ fn arm(h: &Path, thread: &str, state: &str) -> Result<(String, Running)> {
             thread,
             "--until",
             &until,
-            "signal",
-            state,
         ])
+        .args(options)
+        .args(["signal", state])
         .stdout(Stdio::piped())
         .spawn()?;
     wait_until(|| {
@@ -521,5 +525,87 @@ fn persistent_turn_waits_and_late_acknowledgement() -> Result<()> {
     );
     reply(s)?;
     worker.join().expect("model thread panicked")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn idle_delivery_does_not_enqueue_after_the_waiter_times_out() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..3 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(24))?;
+        ensure!(
+            body.contains(expected) && !body.contains("FIXTURE_SKILL_ONLY"),
+            "expected a tool event, never a queued skill"
+        );
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let thread_id = seed_thread.join().expect("seed thread panicked")?;
+    let socket = home.join(".codex/probe.sock");
+    let url = format!("unix://{}", socket.display());
+    let owner = Running(
+        command(&home, &cli)
+            .args(["app-server", "--listen", &url])
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    wait_until(|| socket.exists())?;
+    checked(command(&home, &cli).args([
+        "queue",
+        "--remote",
+        &url,
+        "--thread",
+        &thread_id,
+        "--message",
+        "LOCAL_OWNER",
+        "--resume",
+    ]))?;
+    let busy = next("LOCAL_OWNER")?;
+    let (id, mut service) = arm_with(&home, &thread_id, "idle-only", &["--codex-idle-only"])?;
+    let wait = || {
+        let mut command = command(&home, Path::new(AW));
+        command.args(["await", &id, "--generation", "1"]);
+        command
+    };
+    let expired = wait()
+        .env("CODEX_THREAD_ID", &thread_id)
+        .args(["--timeout", "1"])
+        .output()?;
+    ensure!(!expired.status.success(), "foreground wait should expire");
+    checked(command(&home, Path::new(AW)).args(["emit", &id, "--generation", "1"]))?;
+    let still_pending = wait().args(["--timeout", "3"]).output()?;
+    ensure!(
+        !still_pending.status.success(),
+        "occupied thread received a queue entry"
+    );
+    let stored: Value =
+        serde_json::from_slice(&checked(command(&home, Path::new(AW)).args(["show", &id]))?)?;
+    ensure!(
+        stored["phase"] == "dispatching" && stored["runtime"].get("codex_submission").is_none(),
+        "event must stay in Agent Wake"
+    );
+    reply(busy)?;
+    // The fixture owns this app-server. An unrelated Codex server must never be closed.
+    drop(owner);
+    reply(next(&format!("Agent Wake | {id} | 1."))?)?;
+    let result: Value = serde_json::from_slice(&checked(wait().args(["--timeout", "18"]))?)?;
+    assert_eq!(result["state"], "resumed");
+    assert_eq!(result["codex_idle_only"], true);
+    checked(command(&home, Path::new(AW)).args(["finish", &id, "--generation", "1"]))?;
+    ensure!(service.0.wait()?.success());
+    model.join().expect("local model thread panicked")?;
     Ok(())
 }

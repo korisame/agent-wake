@@ -5,6 +5,7 @@ pub(super) fn job() -> Job {
         id: Uuid::new_v4().to_string(),
         session: Uuid::new_v4().to_string(),
         target: Target::Codex,
+        codex_idle_only: false,
         agy_model: None,
         hermes: None,
         cwd: "/private/never-sent".into(),
@@ -37,7 +38,7 @@ fn local_writer_lock_is_session_scoped_and_leaves_state_available() -> Result<()
     let store = Store::new(tmp.path().canonicalize()?)?;
     let first = job();
     let another = job();
-    let held = writer_gate(&store, &first.session)?;
+    let held = writer_gate(&store, &first)?.context("first writer gate")?;
     // Emulate a child between fork and exec without relying on timing.
     let inherited = held.duplicate()?;
     let name = format!(
@@ -49,7 +50,10 @@ fn local_writer_lock_is_session_scoped_and_leaves_state_available() -> Result<()
         peer.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
-    let second = writer_gate(&store, &another.session)?;
+    let second = writer_gate(&store, &another)?.context("second writer gate")?;
+    let mut waiting = first.clone();
+    waiting.codex_idle_only = true;
+    assert!(writer_gate(&store, &waiting)?.is_none());
     {
         let _guard = store.lock("state.lock")?;
         store.save(&first)?;
@@ -58,7 +62,9 @@ fn local_writer_lock_is_session_scoped_and_leaves_state_available() -> Result<()
     let mut stale = first.clone();
     stale.generation += 1;
     assert!(current_dispatch(&store, &stale).is_err());
-    assert!(writer_gate(&store, "bad session").is_err());
+    let mut invalid = first.clone();
+    invalid.session = "bad session".into();
+    assert!(writer_gate(&store, &invalid).is_err());
     drop(held);
     peer.try_lock()?;
     drop(inherited);

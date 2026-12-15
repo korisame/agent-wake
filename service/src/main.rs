@@ -133,6 +133,9 @@ enum Action {
         target: Target,
         #[arg(long)]
         session: Option<String>,
+        /// Wait for an occupied Codex thread instead of submitting a queued skill.
+        #[arg(long)]
+        codex_idle_only: bool,
         /// Explicit Antigravity CLI model ID from agy models. Credit fallback is disabled.
         #[arg(long)]
         agy_model: Option<String>,
@@ -293,6 +296,9 @@ enum Action {
         /// Acknowledge only the first message of this batch and continue one at a time.
         #[arg(long, requires = "generation")]
         per_message: bool,
+        /// Wait for a free Codex thread for future deliveries on this watch.
+        #[arg(long, requires = "generation")]
+        codex_idle_only: bool,
         /// Set a rotating web title's idle limit for future generations. Zero disables it.
         #[arg(long, requires = "generation", conflicts_with = "per_message")]
         title_idle_seconds: Option<u16>,
@@ -357,6 +363,8 @@ struct Job {
     id: String,
     session: String,
     target: Target,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_idle_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agy_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,6 +553,10 @@ impl Job {
     }
     fn check_identity(&self) -> Result<()> {
         uuid(&self.id)?;
+        ensure!(
+            !self.codex_idle_only || self.target == Target::Codex,
+            "--codex-idle-only requires --target codex"
+        );
         if let Some(span) = self.lifetime {
             ensure!(
                 span > 0
@@ -673,6 +685,9 @@ fn uuid(id: &str) -> Result<String> {
 }
 fn receipt(j: &Job) -> serde_json::Value {
     let mut data = serde_json::json!({"id":j.id,"target":j.target,"session":j.session,"state":j.phase,"generation":j.generation,"until":j.until,"worker":j.worker,"changed":j.changed,"fault":j.fault,"reader":j.reader,"ending":j.cursor.ending});
+    if j.codex_idle_only {
+        data["codex_idle_only"] = true.into();
+    }
     if let Some(badge) = j.cursor.badge {
         data["counter_available"] = badge.available.into();
         if badge.stalled {
@@ -967,6 +982,7 @@ fn main() -> Result<()> {
         Action::Watch {
             target,
             session,
+            codex_idle_only,
             agy_model,
             hermes,
             until,
@@ -1027,6 +1043,7 @@ fn main() -> Result<()> {
                 id: Uuid::new_v4().to_string(),
                 session,
                 target,
+                codex_idle_only,
                 agy_model,
                 hermes,
                 cwd,
@@ -1071,6 +1088,7 @@ fn main() -> Result<()> {
                         old.source == job.source
                             && old.session == job.session
                             && old.target == job.target
+                            && old.codex_idle_only == job.codex_idle_only
                             && old.delivery.is_some() == per_message
                             && old.stop_after == stop_after
                             && old.agy_model == job.agy_model
@@ -1325,6 +1343,7 @@ fn main() -> Result<()> {
             id,
             generation,
             per_message,
+            codex_idle_only,
             title_idle_seconds,
             reviewed_count,
         } => {
@@ -1336,6 +1355,14 @@ fn main() -> Result<()> {
                     (j.stop_after.is_none() && j.cursor.quiet.is_none()) || generation.is_some(),
                     "bounded or filtered watches require --generation"
                 );
+                if codex_idle_only {
+                    ensure!(
+                        j.target == Target::Codex
+                            && std::env::var("CODEX_THREAD_ID").ok().as_deref() == Some(&j.session),
+                        "change delivery from the original Codex session"
+                    );
+                    j.codex_idle_only = true;
+                }
                 if per_message {
                     ensure!(j.cursor.quiet.is_none(), "use a separate counting watch");
                     j.split_batch()?;
