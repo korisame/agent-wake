@@ -38,7 +38,7 @@ agent-wake await "$id" --generation "$gen" --timeout 3600
 
 Use `--target codex` instead of `--target wait` for direct return to an already verified Codex session. Add an absolute `--until` before the source to set a deadline. A caller timeout leaves the watch registered.
 
-Add `--codex-idle-only` to `watch --target codex` to keep the event with Agent Wake while the thread is occupied. The same option on `rearm` requires the original session and generation. An existing foreground waiter still receives the event directly. Otherwise Agent Wake retries only delivery for up to twelve minutes, bounded by the watch deadline. A result marked `needs_host` still requires review.
+In [direct mode](clients.md#codex-desktop-and-cli), add `--codex-idle-only` to `watch --target codex` to keep the event with Agent Wake while the thread is occupied. The same option on `rearm` requires the original session and generation. An existing foreground waiter still receives the event directly. Otherwise Agent Wake retries only delivery for up to twelve minutes, bounded by the watch deadline. A result marked `needs_host` still requires review. Both fork modes already avoid queued skills.
 
 ## When it changes
 

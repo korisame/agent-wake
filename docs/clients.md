@@ -154,6 +154,22 @@ Ordinary assistant text and progress updates can appear in the desktop conversat
 
 Use `--target codex --session "$thread"`, or omit the session inside the original `CODEX_THREAD_ID`. An active thread must exist in the local Codex index. The CLI must support the app-server features below. Verify `codex` and `codex_skill` in `doctor`.
 
+Run `agent-wake codex-delivery` to see the Mac's setting. Changing it applies to the next delivery, including existing watches. A matching open waiter takes priority in every mode.
+
+| Command | Automatic handling | Where useful results go |
+| --- | --- | --- |
+| `agent-wake codex-delivery direct` | Original thread, default | Original conversation, with the queue behavior below |
+| `agent-wake codex-delivery background` | Temporary fork of the original context | One extra model turn in the original when available |
+| `agent-wake codex-delivery local` | Same temporary fork | Private file and a generic macOS notification, no writer on the original |
+
+The two fork modes require `thread/fork` with `ephemeral` support (tested with Codex CLI 0.177.4). They never queue a skill or resume the original to process a wake, even without Persistent Mode. A fork sees a snapshot. Check for newer instructions before acting and avoid duplicating work. `agent-wake current` in that worker resolves its original watch and generation. The original session remains the destination after rearm. An unsupported fork requires review. A silent result ends processing without a chat row.
+
+In `background`, Agent Wake checks the queue and waits up to two minutes within the delivery budget for an available writer. The final turn still takes an exclusive writer, so a simultaneous send can conflict during publication. Choose `local` to avoid that window entirely. Both settings use the configured model. Neither changes Codex's handling of messages you send yourself.
+
+If publication is busy, interrupted or unverified, the answer stays private on the Mac. `resumed` confirms worker completion. Check `doctor` for `codex_delivery` and the count `codex_results`. Run `agent-wake codex-results` in the original session or pass `--session UUID`. Outside Codex the command lists all outstanding results. After checking the source and chat, remove only the reviewed copy with `agent-wake codex-results --session UUID --acknowledge TICKET`. There is no automatic replay.
+
+#### Open waits and direct delivery
+
 - **Open turn waiting on its own watch.** For an existing Codex watch, run `agent-wake await "$id" --generation "$gen" --timeout 1h` in the originating session, including in persistent mode. A positive timeout with the matching `CODEX_THREAD_ID` and explicit generation claims the event while the command runs. The observer stores `matched` for this turn and skips a second submission. Check the source and acknowledge that generation. A snapshot, an unpinned wait or a command outside that session is a passive observer. Timeout or exit before the match leaves normal delivery available. After a match, the stored result remains available for review even if the caller exits.
 - **Event arrived first.** A queued skill can still be pending as the open turn finishes handling the event. With an explicit generation, `rearm`, `finish`, `stop` and `cancel` from the same thread check the saved submission ID, generation ticket, skill path and complete input before retiring the pending skill. They leave edited items, extra metadata, other rows and legacy receipts alone. Queue cleanup runs after the state change and cannot recall a started turn. Check the queue if cleanup reports a warning. Do not replay the action.
 - **Idle session.** Agent Wake opens `codex app-server --stdio` and submits a tool result with empty user input. It checks thread, turn, event and completion receipts. See [app-server turn handling](https://learn.chatgpt.com/docs/app-server#start-a-turn).

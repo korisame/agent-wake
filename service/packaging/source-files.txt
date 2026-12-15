@@ -73,6 +73,7 @@ service/src/artifact.rs
 service/src/bridge.rs
 service/src/client.rs
 service/src/codex.rs
+service/src/codex_background.rs
 service/src/codex_foreground.rs
 service/src/codex_rpc.rs
 service/src/codex_tests.rs

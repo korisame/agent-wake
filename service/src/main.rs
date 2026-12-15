@@ -59,6 +59,18 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Read or set how Codex receives new events on this Mac, including existing watches.
+    CodexDelivery {
+        #[arg(value_enum)]
+        mode: Option<codex::Delivery>,
+    },
+    /// Inspect local results. Acknowledge only an exact, reviewed report.
+    CodexResults {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        acknowledge: Option<String>,
+    },
     /// Wait once in this terminal. For signal, check-in and agy-usage use watch.
     Listen(listen::Options),
     /// Receive or configure one session's native Gemini CLI or Copilot CLI stop hook.
@@ -171,7 +183,7 @@ enum Action {
         #[arg(long,default_value_t=0,value_parser=duration::seconds::<0, 300>)]
         wait: u64,
     },
-    /// Verify the pending skill-only invocation in this exact Codex turn.
+    /// Verify the current Codex skill selection or temporary worker binding.
     Current,
     /// Check the optional separately consented Mail reader, without exposing messages.
     ReaderCheck,
@@ -709,6 +721,16 @@ fn summary(j: &Job) -> Result<()> {
     Ok(())
 }
 fn notify_issue() {
+    notify(
+        "display notification \"Un’attesa richiede verifica. Controlla agent-wake list --all.\" with title \"Agent Wake\"",
+    );
+}
+fn notify_report() {
+    notify(
+        "display notification \"Risultato disponibile sul Mac. Apri Terminale ed esegui agent-wake codex-results.\" with title \"Agent Wake\"",
+    );
+}
+fn notify(script: &str) {
     if !std::env::current_exe()
         .ok()
         .zip(std::env::home_dir())
@@ -718,10 +740,7 @@ fn notify_issue() {
     }
     if let Ok(limit) = deadline::path() {
         let _ = Command::new(limit)
-            .args([
-                "5", "/usr/bin/osascript", "-e",
-                "display notification \"Un’attesa richiede verifica. Controlla agent-wake list --all.\" with title \"Agent Wake\"",
-            ])
+            .args(["5", "/usr/bin/osascript", "-e", script])
             .output();
     }
 }
@@ -869,6 +888,18 @@ fn main() -> Result<()> {
     }
     let store = Store::new(home.clone())?;
     match args.command {
+        Action::CodexResults {
+            session,
+            acknowledge,
+        } => {
+            return codex::read_reports(&store, session, acknowledge);
+        }
+        Action::CodexDelivery { mode } => {
+            output!(
+                "{}",
+                serde_json::to_string(&codex::delivery(&store, mode)?)?
+            );
+        }
         Action::AgyFollow(options) => return agy_usage::follow(&store, options),
         Action::AgySample { id, generation } => return agy_usage::run(&store, id, generation),
         Action::Dashboard { names, history } => return dashboard::run(&store, names, history),

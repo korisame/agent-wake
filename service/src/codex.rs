@@ -3,6 +3,10 @@ use crate::{codex_rpc::Rpc, *};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "codex_background.rs"]
+mod background;
+pub(super) use background::{Delivery, delivery, pending_reports, read_reports};
+
 #[path = "codex_foreground.rs"]
 mod foreground;
 pub(super) use foreground::{acknowledge, wait};
@@ -30,10 +34,11 @@ pub(super) fn skill_path(home: &Path) -> Result<PathBuf> {
 // An opaque correlation ID, never a secret or an authorization credential.
 // A late queue item cannot consume a new event in the same conversation.
 fn ticket(job: &Job) -> String {
-    let digest = Sha256::digest(format!(
-        "agent-wake/v1/{}/{}/{}",
-        job.session, job.id, job.generation
-    ));
+    event_id(&job.session, &job.id, job.generation)
+}
+
+fn event_id(session: &str, id: &str, generation: u32) -> String {
+    let digest = Sha256::digest(format!("agent-wake/v1/{session}/{id}/{generation}"));
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes)
@@ -54,9 +59,12 @@ fn event(job: &Job) -> String {
     )
 }
 fn tool_request(job: &Job) -> Value {
+    event_request(&job.session, "agent_wake", &event(job))
+}
+fn event_request(thread: &str, name: &str, output: &str) -> Value {
     json!({"method":"turn/start","id":3,"params":{
-        "threadId":job.session,"input":[],
-        "toolOutput":{"name":"agent_wake","namespace":null,"output":event(job),"retain":false}
+        "threadId":thread,"input":[],
+        "toolOutput":{"name":name,"namespace":null,"output":output,"retain":false}
     }})
 }
 
@@ -103,9 +111,20 @@ fn queue_confirmed(msg: &Value, request: &Value) -> bool {
 struct Receipt {
     turn: Option<String>,
     tool: bool,
+    answer: Option<String>,
 }
 impl Receipt {
     fn observe(&mut self, msg: &Value, job: &Job) -> Result<bool> {
+        self.observe_event(msg, &job.session, "agent_wake", &event(job))
+    }
+
+    fn observe_event(
+        &mut self,
+        msg: &Value,
+        thread: &str,
+        name: &str,
+        expected: &str,
+    ) -> Result<bool> {
         if msg["id"] == 3 {
             ensure!(
                 self.turn.is_none() && msg["error"].is_null(),
@@ -119,7 +138,7 @@ impl Receipt {
             return Ok(false);
         }
         let p = &msg["params"];
-        if p["threadId"] != job.session {
+        if p["threadId"] != thread {
             return Ok(false);
         }
         let Some(id) = self.turn.as_deref() else {
@@ -130,11 +149,14 @@ impl Receipt {
                 let item = &p["item"];
                 match item["type"].as_str() {
                     Some("functionCallOutput")
-                        if item["name"] == "agent_wake"
+                        if item["name"] == name
                             && item["namespace"].is_null()
-                            && item["output"] == event(job) =>
+                            && item["output"] == expected =>
                     {
                         self.tool = true
+                    }
+                    Some("agentMessage") if item["phase"] != "commentary" => {
+                        self.answer = item["text"].as_str().map(str::to_owned);
                     }
                     Some("userMessage") => bail!("unexpected user input"),
                     _ => (),
@@ -181,15 +203,22 @@ fn current_dispatch(store: &Store, job: &Job) -> Result<()> {
 fn prepare(store: &Store, job: &Job) -> Result<(Rpc, Route)> {
     current_dispatch(store, job)?;
     let mut rpc = Rpc::open(&store.home, &job.cwd)?;
-    rpc.write(&json!({"method":"thread/resume","id":2,"params":{"threadId":job.session,"excludeTurns":true}}))?;
-    let route = route(&rpc.response(2)?, &job.session)?;
+    let route = resume(&mut rpc, job)?;
     dispatch::validate(&store.home, job)?;
     current_dispatch(store, job)?;
     Ok((rpc, route))
 }
+
+fn resume(rpc: &mut Rpc, job: &Job) -> Result<Route> {
+    rpc.write(&json!({"method":"thread/resume","id":2,"params":{"threadId":job.session,"excludeTurns":true}}))?;
+    route(&rpc.response(2)?, &job.session)
+}
 pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
     use dispatch::Outcome::State;
     let store = Store::new(home.to_owned())?;
+    let Ok(mode) = delivery(&store, None) else {
+        return Ok(State(Phase::NeedsHost));
+    };
     let start = Instant::now();
     let end = start + Duration::from_secs(900);
     let busy_until = start + Duration::from_secs(720);
@@ -199,7 +228,7 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
         if store.observed(&job.id, &mut changes).ok().as_ref() != Some(job) {
             return Ok(State(Phase::NeedsHost));
         }
-        if let Some(outcome) = send_once(&store, job, end)? {
+        if let Some(outcome) = send_once(&store, job, end, mode)? {
             return Ok(outcome);
         }
         let remaining = busy_until.saturating_duration_since(Instant::now());
@@ -216,7 +245,12 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
     }
 }
 
-fn send_once(store: &Store, job: &Job, end: Instant) -> Result<Option<dispatch::Outcome>> {
+fn send_once(
+    store: &Store,
+    job: &Job,
+    end: Instant,
+    mode: Delivery,
+) -> Result<Option<dispatch::Outcome>> {
     use dispatch::Outcome::{CodexQueued, State};
     if foreground::deliver(store, job)? {
         return Ok(Some(State(Phase::Matched)));
@@ -231,6 +265,9 @@ fn send_once(store: &Store, job: &Job, end: Instant) -> Result<Option<dispatch::
         Ok(None) => return Ok(None),
         Err(_) => return Ok(Some(State(Phase::NeedsHost))),
     };
+    if mode != Delivery::Direct {
+        return background::send(store, job, end, mode).map(Some);
+    }
     let Ok((mut rpc, route)) = prepare(store, job) else {
         return Ok(Some(State(Phase::NeedsHost)));
     };
@@ -305,6 +342,9 @@ fn matches(job: &Job, session: &str, id: &str) -> bool {
 pub(super) fn current(store: &Store) -> Result<Job> {
     let session = std::env::var("CODEX_THREAD_ID").context("Codex session required")?;
     uuid(&session)?;
+    if let Some(job) = background::current(store, &session)? {
+        return Ok(job);
+    }
     let mut rpc = Rpc::open(&store.home, &std::env::current_dir()?)?;
     rpc.write(&json!({"id":2,"method":"thread/turns/list","params":{
         "threadId":session,"limit":1,"sortDirection":"desc","itemsView":"summary"

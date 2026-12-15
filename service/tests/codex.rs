@@ -77,12 +77,16 @@ fn request(stream: &TcpStream) -> Result<String> {
     Ok(String::from_utf8(payload)?)
 }
 
-fn reply(mut stream: TcpStream) -> Result<()> {
+fn reply(stream: TcpStream) -> Result<()> {
+    respond(stream, "ACK")
+}
+fn respond(mut stream: TcpStream, text: &str) -> Result<()> {
     let s = concat!(
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_local\"}}\n\n",
         "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_local\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ACK\"}]}}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_local\",\"status\":\"completed\",\"output\":[]}}\n\n"
     );
+    let s = s.replace("\"ACK\"", &serde_json::to_string(text)?);
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{s}",
@@ -341,6 +345,11 @@ fn codex_tool_event_and_skill_only_queue() -> Result<()> {
 #[test]
 #[ignore = "optional, needs installed Codex CLI with app-server support"]
 fn codex_same_session_rearm_during_cold_turn() -> Result<()> {
+    rearm_during_handler("direct")?;
+    rearm_during_handler("background")
+}
+
+fn rearm_during_handler(mode: &str) -> Result<()> {
     let (_tmp, h, cli, listener) = fixture()?;
     let (requests, model) = mpsc::channel();
     let worker = thread::spawn(move || -> Result<()> {
@@ -362,6 +371,7 @@ fn codex_same_session_rearm_during_cold_turn() -> Result<()> {
     });
     reply(recv("LOCAL_SEED")?)?;
     let tid = child.join().expect("seed thread panicked")?;
+    checked(command(&h, Path::new(AW)).args(["codex-delivery", mode]))?;
     let (id, mut service) = arm(&h, &tid, "burst")?;
     let op = |name: &str, n: &str| {
         checked(command(&h, Path::new(AW)).args([name, &id, "--generation", n]))
@@ -378,13 +388,16 @@ fn codex_same_session_rearm_during_cold_turn() -> Result<()> {
         .output()?;
     let job: Value =
         serde_json::from_slice(&checked(command(&h, Path::new(AW)).args(["show", &id]))?)?;
-    reply(first)?;
+    respond(first, "AGENT_WAKE_SILENT")?;
     ensure!(
         !pending.status.success() && job["phase"] == "dispatching",
         "second event handed to temporary writer: {}",
         job["phase"]
     );
-    reply(recv(&format!("Agent Wake | {id} | 2."))?)?;
+    respond(
+        recv(&format!("Agent Wake | {id} | 2."))?,
+        "AGENT_WAKE_SILENT",
+    )?;
     let end: Value = serde_json::from_slice(&checked(command(&h, Path::new(AW)).args([
         "await",
         &id,
@@ -607,5 +620,386 @@ fn idle_delivery_does_not_enqueue_after_the_waiter_times_out() -> Result<()> {
     checked(command(&home, Path::new(AW)).args(["finish", &id, "--generation", "1"]))?;
     ensure!(service.0.wait()?.success());
     model.join().expect("local model thread panicked")?;
+    Ok(())
+}
+
+// A separate, ordinary client holds exactly the same writer as the desktop.
+// These tests use only the temporary profile and the loopback model above.
+struct Desktop {
+    child: Running,
+    stream: BufReader<std::process::ChildStdout>,
+    seq: u32,
+}
+
+impl Desktop {
+    fn open(home: &Path, cli: &Path) -> Result<Self> {
+        let mut child = Running(
+            command(home, cli)
+                .args(["app-server", "--stdio"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let stream = BufReader::new(child.0.stdout.take().unwrap());
+        let mut client = Self {
+            child,
+            stream,
+            seq: 0,
+        };
+        let init = client.call(
+            "initialize",
+            serde_json::json!({
+                "clientInfo":{"name":"foreground_test","version":"1"},
+                "capabilities":{"experimentalApi":true}
+            }),
+        )?;
+        assert_eq!(init["codexHome"], home.join(".codex").to_str().unwrap());
+        client.write(serde_json::json!({"method":"initialized"}))?;
+        Ok(client)
+    }
+
+    fn write(&mut self, request: Value) -> Result<()> {
+        writeln!(self.child.0.stdin.as_mut().unwrap(), "{request}")?;
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<Value> {
+        let mut line = String::new();
+        ensure!(
+            self.stream.read_line(&mut line)? > 0,
+            "desktop disconnected"
+        );
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.seq += 1;
+        self.write(serde_json::json!({"id":self.seq,"method":method,"params":params}))?;
+        loop {
+            let msg = self.read()?;
+            if msg["id"] == self.seq && msg.get("method").is_none() {
+                ensure!(
+                    msg["error"].is_null(),
+                    "{method} rejected: {}",
+                    msg["error"]
+                );
+                return Ok(msg["result"].clone());
+            }
+        }
+    }
+
+    fn start(&mut self, session: &str) -> Result<Value> {
+        self.call(
+            "thread/resume",
+            serde_json::json!({"threadId":session,"excludeTurns":true}),
+        )?;
+        let response = self.call("turn/start", serde_json::json!({
+            "threadId":session, "input":[{"type":"text","text":"HUMAN_INPUT","text_elements":[]}]
+        }))?;
+        ensure!(response["turn"]["id"].is_string());
+        Ok(response["turn"]["id"].clone())
+    }
+
+    fn empty(&mut self, session: &str) -> Result<()> {
+        let queue = self.call("thread/queue/list", serde_json::json!({"threadId":session}))?;
+        assert_eq!(queue["data"], serde_json::json!([]));
+        Ok(())
+    }
+
+    fn completed(&mut self, turn: &Value) -> Result<()> {
+        loop {
+            let msg = self.read()?;
+            if msg["method"] == "turn/completed" && msg["params"]["turn"]["id"] == *turn {
+                assert_eq!(msg["params"]["turn"]["status"], "completed");
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn concurrent_input(user_first: bool, foreground_wait: bool, mode: &str) -> Result<()> {
+    use serde_json::json;
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..if foreground_wait { 3 } else { 4 } {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(
+            !body.contains("FIXTURE_SKILL_ONLY"),
+            "queued an empty skill"
+        );
+        if expected.starts_with("Agent Wake |") {
+            assert!(body.contains("LOCAL_SEED"), "lost the original context");
+        }
+        if expected == "HUMAN_FOLLOWUP" {
+            assert_eq!(body.matches(expected).count(), 1);
+            assert!(!body.contains("Agent Wake |"));
+        }
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    checked(aw().args(["codex-delivery", mode]))?;
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let (id, mut service) = arm_with(
+        &home,
+        &tid,
+        "interactive",
+        if user_first {
+            &[]
+        } else {
+            &["--codex-idle-only"]
+        },
+    )?;
+    let pending = if user_first {
+        Some((desktop.start(&tid)?, next("HUMAN_INPUT")?))
+    } else {
+        None
+    };
+    let root = home.join("Library/Application Support/Agent Wake");
+    let waiter = if foreground_wait {
+        let child = aw()
+            .env("CODEX_THREAD_ID", &tid)
+            .args(["await", &id, "--generation", "1", "--timeout", "10"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        wait_until(|| {
+            fs::read_dir(&root).is_ok_and(|mut list| {
+                list.any(|e| e.is_ok_and(|f| f.file_name().to_string_lossy().starts_with("await-")))
+            })
+        })?;
+        Some(child)
+    } else {
+        None
+    };
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    let handler = if foreground_wait {
+        None
+    } else {
+        Some(next(&format!("Agent Wake | {id} | 1."))?)
+    };
+    let (turn, request) = match pending {
+        Some(active) => active,
+        None => (desktop.start(&tid)?, next("HUMAN_INPUT")?),
+    };
+    desktop.empty(&tid)?;
+    let steer = desktop.call(
+        "turn/steer",
+        json!({
+            "threadId":tid,"expectedTurnId":turn,
+            "input":[{"type":"text","text":"HUMAN_FOLLOWUP","text_elements":[]}]
+        }),
+    )?;
+    assert_eq!(steer["turnId"], turn);
+    if let Some(in_flight) = handler {
+        let name = fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .find_map(|file| {
+                file.file_name()
+                    .to_str()?
+                    .strip_prefix("codex-run-")
+                    .map(str::to_string)
+            })
+            .context("missing temporary worker")?;
+        assert_ne!(name, tid);
+        let check: Value =
+            serde_json::from_slice(&checked(aw().env("CODEX_THREAD_ID", name).arg("current"))?)?;
+        assert_eq!(check["id"], id);
+        assert_eq!(check["session"], tid);
+        if mode == "local" {
+            respond(in_flight, "LOCAL_ONLY")?;
+            // Keep the human turn open until after the result is readable.
+            wait_until(|| service.0.try_wait().is_ok_and(|e| e.is_some()))?;
+            let read = || checked(aw().env("CODEX_THREAD_ID", &tid).arg("codex-results"));
+            let data: Value = serde_json::from_slice(&read()?)?;
+            assert_eq!(data["report"]["answer"], "LOCAL_ONLY");
+            assert_eq!(data["report"]["id"], id);
+            assert_eq!(data["report"]["generation"], 1);
+            checked(aw().args([
+                "codex-results",
+                "--session",
+                &tid,
+                "--acknowledge",
+                data["ticket"].as_str().context("missing result ticket")?,
+            ]))?;
+            assert!(read()?.is_empty());
+        } else {
+            respond(in_flight, "AGENT_WAKE_SILENT")?;
+        }
+    }
+    if let Some(child) = waiter {
+        let out = child.wait_with_output()?;
+        ensure!(out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout)?["state"],
+            "matched"
+        );
+    }
+    reply(request)?;
+    reply(next("HUMAN_FOLLOWUP")?)?;
+    desktop.completed(&turn)?;
+    ensure!(service.0.wait()?.success());
+    desktop.empty(&tid)?;
+    let status: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(
+        status["phase"],
+        if foreground_wait {
+            "matched"
+        } else {
+            "resumed"
+        }
+    );
+    let turns = desktop.call(
+        "thread/turns/list",
+        json!({"threadId":tid,"limit":10,"itemsView":"summary"}),
+    )?;
+    let turns = turns["data"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    let rows: Vec<_> = turns
+        .iter()
+        .flat_map(|t| t["items"].as_array().unwrap())
+        .filter(|item| item["type"] == "userMessage")
+        .map(|item| item["content"][0]["text"].as_str())
+        .collect();
+    assert_eq!(rows, [Some("HUMAN_INPUT"), Some("LOCAL_SEED")]);
+    let steers: Vec<_> = turns[0]["metadata"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["record"]["type"] == "steer")
+        .map(|r| r["record"]["input"]["text"].as_str())
+        .collect();
+    assert_eq!(steers, [Some("HUMAN_FOLLOWUP")]);
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    model.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn automatic_wake_keeps_the_original_writable() -> Result<()> {
+    concurrent_input(false, false, "background")?;
+    concurrent_input(true, false, "background")?;
+    concurrent_input(true, true, "background")
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn local_result_never_takes_the_original_writer() -> Result<()> {
+    concurrent_input(false, false, "local")?;
+    concurrent_input(true, false, "local")?;
+    concurrent_input(true, true, "local")
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn background_result_follows_human_input_once() -> Result<()> {
+    final_result(false)?;
+    final_result(true)
+}
+
+fn final_result(queued: bool) -> Result<()> {
+    use serde_json::json;
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..4 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(!body.contains("FIXTURE_SKILL_ONLY"));
+        if expected == "VERIFIED_RESULT" {
+            ensure!(body.contains("HUMAN_INPUT") && !body.contains("Agent Wake |"));
+        }
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    checked(aw().args(["codex-delivery", "background"]))?;
+    let (id, mut service) = arm_with(&home, &tid, "summary", &["--codex-idle-only"])?;
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    let handler = next(&format!("Agent Wake | {id} | 1."))?;
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let turn = desktop.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+    let mut handler = Some(handler);
+    if !queued {
+        respond(handler.take().unwrap(), "VERIFIED_RESULT")?;
+        assert!(receive.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+    desktop.empty(&tid)?;
+    reply(human)?;
+    desktop.completed(&turn)?;
+    drop(desktop);
+    if let Some(handler) = handler {
+        let mut writer = Desktop::open(&home, &cli)?;
+        let input = json!([{"type":"text","text":"USER_DRAFT","text_elements":[]}]);
+        let added = writer.call(
+            "thread/queue/add",
+            json!({
+                "threadId":tid,"clientUserMessageId":"user-draft","input":input
+            }),
+        )?;
+        let row = &added["queuedSubmission"];
+        assert_eq!(row["input"], input);
+        respond(handler, "VERIFIED_RESULT")?;
+        assert!(receive.recv_timeout(Duration::from_secs(1)).is_err());
+        let pending = writer.call("thread/queue/list", json!({"threadId":tid}))?;
+        assert_eq!(pending["data"], json!([row]));
+        // The test user chooses to discard the draft.
+        writer.call(
+            "thread/queue/delete",
+            json!({"threadId":tid,"queuedSubmissionId":row["id"]}),
+        )?;
+    }
+    respond(next("VERIFIED_RESULT")?, "VERIFIED_RESULT")?;
+    ensure!(service.0.wait()?.success());
+    model.join().unwrap()?;
+    let status: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(status["phase"], "resumed");
+    let mut desktop = Desktop::open(&home, &cli)?;
+    desktop.empty(&tid)?;
+    let turns = desktop.call(
+        "thread/turns/list",
+        json!({"threadId":tid,"limit":10,"itemsView":"summary"}),
+    )?;
+    let turns = turns["data"].as_array().unwrap();
+    assert_eq!(turns.len(), 3);
+    let replies = turns[0]["items"].as_array().unwrap();
+    assert!(replies.iter().all(|i| i["type"] != "userMessage"));
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|i| i["type"] == "agentMessage" && i["text"] == "VERIFIED_RESULT")
+            .count(),
+        1
+    );
+    assert!(
+        !fs::read_dir(home.join("Library/Application Support/Agent Wake"))?
+            .any(|r| r.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("codex-result-")))
+    );
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
     Ok(())
 }

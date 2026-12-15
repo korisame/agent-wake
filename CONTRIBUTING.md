@@ -28,7 +28,7 @@ Use `sh verify.sh --benchmark` for latency work. Include the machine, build mode
 | Message selection and optional lifecycle | `sources.rs`, `mail.rs`, `mailset.rs`, `whatsapp.rs`, `alerts.rs`, `client.rs` |
 | Isolated Mail helper | `bridge.rs`, `ipc.rs`, `mail_reader.rs` |
 | Journal and file sources | `journal.rs`, `turn.rs`, `usage.rs`, `agy_usage.rs`, `artifact.rs`, `arrival.rs` |
-| Client adapters | `dispatch.rs`, `codex.rs`, `codex_rpc.rs`, `agy.rs`, `hermes.rs`, `hermes/binding.rs` |
+| Client adapters | `dispatch.rs`, `codex.rs`, `codex_background.rs`, `codex_foreground.rs`, `codex_rpc.rs`, `agy.rs`, `hermes.rs`, `hermes/binding.rs` |
 | Single and grouped observations, read-only MCP, client configurations | `scope.rs`, `mcp.rs` |
 | Local skill selection, event guidance and reversible file exchange | `skills.rs`, `skill_routes.rs`, `skill_file.rs` |
 | Optional status projection, AppKit app and its installer | `dashboard.rs`, `../dashboard/`, `../packaging/dashboard.sh` |

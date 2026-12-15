@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let Codex handle automatic events in a temporary fork while the original conversation stays writable. Prefer an existing matching waiter, including in persistent mode. Choose a final reply when the chat is free or a private local result with no writer on the original. Neither option queues a skill.
+
 - Add an opt-in Codex delivery mode that retains an event while the thread is busy and never submits a queued skill. An active waiter in the original session can still receive the event.
 
 - Let the original Codex session review and replace a closed browser tab on one blocked web counter without replacing the watch or absorbing new arrivals. Ordinary recovery keeps its original tab binding.
