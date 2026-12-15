@@ -729,12 +729,9 @@ fn counter_backoff_is_bounded_and_extends_only_for_slow_reads() {
     assert_eq!(observer::counter_backoff(usize::MAX, slow), None);
 }
 
-#[test]
-fn long_counter_reconnect_reports_its_generation_without_consuming_it() -> Result<()> {
+fn inbox_counter(home: &Path) -> Result<Job> {
     use agent_wake::web_badge::{Control, Reading, WebBadge};
-    let dir = tempdir()?;
-    let store = Store::new(dir.path().to_owned())?;
-    let mut job = local_signal(&store.home, "inbox");
+    let mut job = local_signal(home, "inbox");
     let mut rule = WebBadge {
         pid: 42,
         origin: "https://example.org".into(),
@@ -748,13 +745,61 @@ fn long_counter_reconnect_reports_its_generation_without_consuming_it() -> Resul
     };
     rule.normalize()?;
     job.source = Source::WebBadge(Box::new(rule));
+    job.cursor.badge = Some(Reading::initial(3));
+    Ok(job)
+}
+
+#[test]
+fn reviewed_web_count_preserves_an_arrival_during_rearm() -> Result<()> {
+    let dir = tempdir()?;
+    let mut job = inbox_counter(dir.path())?;
+    let badge = job.cursor.badge.as_mut().unwrap();
+    assert!(badge.observe(Some(4)));
+    let saved = job.clone();
+    assert!(job.apply_reviewed_count(5).is_err());
+    assert_eq!(job, saved);
+    job.apply_reviewed_count(4)?;
+    assert_eq!(job, saved);
+
+    // One read, then one arrival before the new reader's first sample.
+    job.apply_reviewed_count(3)?;
+    let badge = job.cursor.badge.as_mut().unwrap();
+    assert!(!badge.observe(None));
+    assert!(badge.observe(Some(4)));
+    assert_eq!(badge.previous, Some(3));
+    assert!(!badge.observe(Some(4)));
+
+    job.apply_reviewed_count(0)?;
+    let badge = job.cursor.badge.as_mut().unwrap();
+    assert!(!badge.observe(Some(0)));
+    assert!(badge.observe(Some(1)));
+    assert_eq!(badge.previous, Some(0));
+    job.cursor.badge = None;
+    assert!(job.apply_reviewed_count(0).is_err());
+    let mut other = local_signal(dir.path(), "local");
+    assert!(other.apply_reviewed_count(0).is_err());
+    Ok(())
+}
+
+#[test]
+fn reviewed_count_requires_a_generation_and_excludes_message_batches() {
+    let args = ["agent-wake", "rearm", "id", "--reviewed-count", "0"];
+    assert!(Cli::try_parse_from(args).is_err());
+    let with_gen = [&args[..], &["--generation", "2"]].concat();
+    assert!(Cli::try_parse_from(&with_gen).is_ok());
+    assert!(Cli::try_parse_from(with_gen.into_iter().chain(["--per-message"])).is_err());
+}
+
+#[test]
+fn long_counter_reconnect_reports_its_generation_without_consuming_it() -> Result<()> {
+    let dir = tempdir()?;
+    let store = Store::new(dir.path().to_owned())?;
+    let mut job = inbox_counter(&store.home)?;
     job.phase = Phase::Retrying;
     job.retry = now() + 180;
     job.attempts = 6;
     job.generation = 3;
-    let mut baseline = Reading::initial(3);
-    baseline.observe(None);
-    job.cursor.badge = Some(baseline);
+    job.cursor.badge.as_mut().unwrap().observe(None);
     store.save(&job)?;
     assert_eq!(store.wait(&job.id, 1, true, Some(3))?, job);
     assert!(store.wait(&job.id, 0, false, Some(3)).is_err());

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let `rearm --reviewed-count` use the count verified after reading a web inbox. A new arrival that restores the old total before the reader starts can now trigger the next generation.
+
 - Preserve the actual exit status when a very short command finishes during registration with the bundled time limit helper.
 
 - Observe a local Grok Build or OpenCode turn. Generate session-specific completion hooks for Gemini CLI and GitHub Copilot CLI. Bound a sequence of turns or generation-specific signals with `--stop-after`.

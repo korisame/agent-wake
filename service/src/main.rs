@@ -278,6 +278,9 @@ enum Action {
         /// Set a rotating web title's idle limit for future generations. Zero disables it.
         #[arg(long, requires = "generation", conflicts_with = "per_message")]
         title_idle_seconds: Option<u16>,
+        /// Last verified web count after review. May only lower the saved baseline.
+        #[arg(long, requires = "generation", conflicts_with = "per_message")]
+        reviewed_count: Option<u32>,
     },
     /// Save the local high-water mark before an authorized send.
     Mark {
@@ -364,6 +367,22 @@ struct Job {
     runtime: recovery::Runtime,
 }
 impl Job {
+    // Called under the generation lock. The first new sample may already
+    // include an arrival that replaced an item read while handling the event.
+    fn apply_reviewed_count(&mut self, count: u32) -> Result<()> {
+        ensure!(
+            matches!(self.source, Source::WebBadge(_)),
+            "--reviewed-count requires a web counter"
+        );
+        let badge = self.cursor.badge.as_mut().context("missing counter")?;
+        ensure!(
+            count <= badge.count,
+            "reviewed count exceeds the saved count, check for new arrivals"
+        );
+        badge.count = count;
+        Ok(())
+    }
+
     // A frozen title is a request to check the source, never a new message.
     fn stalled_counter(&self) -> bool {
         self.cursor.badge.is_some_and(|reading| reading.stalled)
@@ -1232,6 +1251,7 @@ fn main() -> Result<()> {
             generation,
             per_message,
             title_idle_seconds,
+            reviewed_count,
         } => {
             {
                 let _guard = store.lock("state.lock")?;
@@ -1251,6 +1271,9 @@ fn main() -> Result<()> {
                     };
                     rule.title_idle_seconds = (seconds != 0).then_some(seconds);
                     rule.validate()?;
+                }
+                if let Some(count) = reviewed_count {
+                    j.apply_reviewed_count(count)?;
                 }
                 if let store::Rearm::Finished = store.rearm(&mut j)? {
                     output!(

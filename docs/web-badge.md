@@ -42,7 +42,20 @@ Use `--target codex` instead of `--target wait` for direct return to an already 
 
 Read `show` and verify ID, generation, session and phase. Compare `cursor.badge.previous` and `cursor.badge.count`. Confirm the account and review all relevant activity since the last verified item, including messages already read. Track stable message references in the private case. Only the original task can authorize a reply or another action.
 
-For another arrival, use `agent-wake rearm "$id" --generation "$gen"`. Keep the new generation. Check for arrivals during review, especially if the aggregate returned to the same value. Use `finish` when done or `stop` to cancel. Verify removal with `list --all`.
+For another arrival, use `agent-wake rearm "$id" --generation "$gen"`. Keep the new generation. Use `finish` when done or `stop` to cancel. Verify removal with `list --all`.
+
+### A message arrives during review
+
+If the count drops as you read, you can pass the last confirmed count from the synchronized inbox. For example, the watch matched at four and you verified three after reviewing the relevant items.
+
+```sh
+agent-wake rearm "$id" --generation "$gen" --reviewed-count 3
+agent-wake show "$id"
+```
+
+If the first stable reading is already four again, the new generation signals an increase from three. This option applies once, requires the current generation and only accepts a web count at or below the saved value. A higher number calls for another review. Passing a number below the actual count can cause a false wake. Never infer zero from a missing number or reuse a fixed count across reviews.
+
+Compare the new receipt and cursor with the inbox before returning to the wait. An aggregate cannot detect every replacement, especially if an arrival and a read cancel each other out before you verify the lower number. Reconcile recent activity against the private case.
 
 ## Detect a frozen scrolling title
 

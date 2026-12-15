@@ -646,7 +646,34 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
     assert!(live["cursor"]["badge"]["stalled"].is_null());
     assert_eq!(live["cursor"]["badge"]["previous"], 9);
     assert_eq!(live["cursor"]["badge"]["count"], 10);
-    support::run(&h, &["stop", id, "--generation", "4"])?;
+    // During review the visible count drops by one. A replacement arrives
+    // before rearm, so both the old and the new reader would see ten.
+    let reviewed = |generation, count| {
+        support::run(
+            &h,
+            &[
+                "rearm",
+                id,
+                "--generation",
+                generation,
+                "--reviewed-count",
+                count,
+            ],
+        )
+    };
+    assert!(reviewed("3", "9").is_err());
+    assert!(reviewed("4", "11").is_err());
+    assert_eq!(read()?["generation"], 4);
+    writeln!(changes, "data: badge 9 rotate\n")?;
+    wait_until(|| support::run(&h, &check).is_ok_and(|v| v["count"] == 9))?;
+    writeln!(changes, "data: badge 10 rotate\n")?;
+    wait_until(|| support::run(&h, &check).is_ok_and(|v| v["count"] == 10))?;
+    assert_eq!(reviewed("4", "9")?["generation"], 5);
+    assert_eq!(consume("5")?["state"], "matched");
+    let replacement = read()?;
+    assert_eq!(replacement["cursor"]["badge"]["previous"], 9);
+    assert_eq!(replacement["cursor"]["badge"]["count"], 10);
+    support::run(&h, &["stop", id, "--generation", "5"])?;
     assert!(read().is_err());
     writeln!(changes, "data: badge 9 replace\n")?;
     let basic_check: Vec<_> = check[..check.len() - 2].to_vec();
