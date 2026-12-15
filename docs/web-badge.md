@@ -44,6 +44,23 @@ Read `show` and verify ID, generation, session and phase. Compare `cursor.badge.
 
 For another arrival, use `agent-wake rearm "$id" --generation "$gen"`. Keep the new generation. Check for arrivals during review, especially if the aggregate returned to the same value. Use `finish` when done or `stop` to cancel. Verify removal with `list --all`.
 
+## Detect a frozen scrolling title
+
+Use this option only after observing that a public title keeps scrolling for as long as its count is positive. On a static title it will produce a false alarm. It is off by default. A moving title alone cannot establish that a site is receiving new data.
+
+Add `--title-idle-seconds 300` alongside `--title-label` at registration. To enable it after handling an event on an existing watch with a title selector, use the same ID and current generation.
+
+```sh
+agent-wake rearm "$id" --generation "$gen" --title-idle-seconds 300
+agent-wake show "$id"
+```
+
+The limit accepts 30 to 3600 seconds and persists across rearms. On rearm only, zero disables it. While the last confirmed count is positive, the reader tracks the position of the verified count in memory. A repeated position, an unrelated page event and a missing label cannot extend the deadline. A confirmed count of zero suspends it. The existing event loop performs one final pinned check at expiry. A confirmed increase takes priority. No new reader, scheduled reload or periodic inbox check is involved.
+
+The health event sets `counter_stalled: true` and `counter_available: false` in a receipt. Inspect `cursor.badge.stalled` in `show`. The retained number is the last known count and `previous` is absent. `await` returns a nonzero status and preserves the event even with `--finish`. A foreground `listen` reports `stalled` and exits unsuccessfully. For session delivery, the same private case is resumed for review.
+
+Reconcile the correct inbox and verify that the page is synchronized before rearming. If the site has stopped scrolling by design, disable the option. Repeatedly rearming a frozen page can cause redundant reviews.
+
 ## Visibility and recovery
 
 The reader subscribes to native Accessibility events before comparing the current state with its saved count. When a binding first becomes available or returns from a pause, the reader validates it once more after two seconds. This catches label changes during setup even when the browser omits a notification. It does not start a polling loop. The reader coalesces changes, confirms an increase for at least half a second and waits two seconds before lowering its baseline. A burst can produce one wake. It never opens a page, reloads a site, reads a browser profile or requests notification forwarding. State contains counts, comparison fingerprints and technical references. Predictable fingerprints can be guessed. Keep state and command history private.

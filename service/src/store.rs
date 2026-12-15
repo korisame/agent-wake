@@ -462,6 +462,7 @@ impl Store {
         if let Some(badge) = j.cursor.badge.as_mut() {
             badge.previous = None;
             badge.available = false;
+            badge.stalled = false;
         }
         if let Some(requests) = &mut j.cursor.requests {
             requests.pending_without_message.clear();

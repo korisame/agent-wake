@@ -272,6 +272,9 @@ enum Action {
         /// Acknowledge only the first message of this batch and continue one at a time.
         #[arg(long, requires = "generation")]
         per_message: bool,
+        /// Set a rotating web title's idle limit for future generations. Zero disables it.
+        #[arg(long, requires = "generation", conflicts_with = "per_message")]
+        title_idle_seconds: Option<u16>,
     },
     /// Save the local high-water mark before an authorized send.
     Mark {
@@ -604,6 +607,9 @@ fn receipt(j: &Job) -> serde_json::Value {
     let mut data = serde_json::json!({"id":j.id,"target":j.target,"session":j.session,"state":j.phase,"generation":j.generation,"until":j.until,"worker":j.worker,"changed":j.changed,"fault":j.fault,"reader":j.reader,"ending":j.cursor.ending});
     if let Some(badge) = j.cursor.badge {
         data["counter_available"] = badge.available.into();
+        if badge.stalled {
+            data["counter_stalled"] = true.into();
+        }
     }
     if let Some(q) = &j.cursor.quiet {
         data["quiet"] = serde_json::json!({"rules":q.count(),"skipped":q.skipped,"cycles":q.cycles,
@@ -1068,6 +1074,10 @@ fn main() -> Result<()> {
                 );
             }
             let j = store.wait(&id, timeout, false, generation)?;
+            if j.cursor.badge.is_some_and(|b| b.stalled) {
+                summary(&j)?;
+                bail!("rotating counter stalled, result retained for review")
+            }
             if finish {
                 if matches!(j.source, Source::Handoff(_)) {
                     j.verify_return()?;
@@ -1202,6 +1212,7 @@ fn main() -> Result<()> {
             id,
             generation,
             per_message,
+            title_idle_seconds,
         } => {
             {
                 let _guard = store.lock("state.lock")?;
@@ -1214,6 +1225,13 @@ fn main() -> Result<()> {
                 if per_message {
                     ensure!(j.cursor.quiet.is_none(), "use a separate counting watch");
                     j.split_batch()?;
+                }
+                if let Some(seconds) = title_idle_seconds {
+                    let Source::WebBadge(rule) = &mut j.source else {
+                        bail!("--title-idle-seconds requires a web counter")
+                    };
+                    rule.title_idle_seconds = (seconds != 0).then_some(seconds);
+                    rule.validate()?;
                 }
                 if let store::Rearm::Finished = store.rearm(&mut j)? {
                     output!(

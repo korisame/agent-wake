@@ -193,6 +193,10 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
             break;
         }
         if matched {
+            if cursor.badge.is_some_and(|badge| badge.stalled) {
+                report(&source, "stalled", &cursor, false)?;
+                bail!("rotating counter unavailable, check the original page")
+            }
             report(&source, "matched", &cursor, include_path)?;
             return Ok(true);
         }

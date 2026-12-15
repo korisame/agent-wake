@@ -48,6 +48,10 @@ pub struct WebBadge {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_label: Option<String>,
+    /// One health event if a normally scrolling positive title stops moving (30..3600 s).
+    #[arg(long, requires = "title_label", value_parser = clap::value_parser!(u16).range(30..=3600))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_idle_seconds: Option<u16>,
     /// Only for sites where a bare link AND the exact unnumbered title mean zero.
     #[arg(long, requires = "title_label")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -91,6 +95,12 @@ impl WebBadge {
         self.validate()
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(seconds) = self.title_idle_seconds {
+            ensure!(
+                self.title_label.is_some() && (30..=3600).contains(&seconds),
+                "a title idle limit needs a public rotating title and 30..3600 seconds"
+            );
+        }
         ensure!(
             !self.zero_on_bare_link || (self.role == Control::Link && self.title_label.is_some()),
             "use --zero-on-bare-link only with --role link and --title-label"
@@ -137,6 +147,10 @@ impl WebBadge {
     /// Reconstruct a rotating title around its only opening bracket. Never
     /// interpret a missing number as zero.
     pub fn title_value(&self, raw: &str) -> Option<u32> {
+        self.title_sample(raw).map(|(count, _)| count)
+    }
+    /// Only the offset of the validated opening bracket is needed for liveness.
+    pub fn title_sample(&self, raw: &str) -> Option<(u32, u8)> {
         let expected = self.title_label.as_ref()?;
         if raw.len() > 224 {
             return None;
@@ -166,7 +180,7 @@ impl WebBadge {
                 return None;
             }
         }
-        decimal(n)
+        Some((decimal(n)?, u8::try_from(i).ok()?))
     }
 }
 
@@ -243,6 +257,9 @@ impl WindowBadge {
 pub struct Reading {
     pub count: u32,
     pub available: bool,
+    /// A health event. It makes no claim about new items.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub previous: Option<u32>,
 }
@@ -251,15 +268,22 @@ impl Reading {
         Self {
             count,
             available: true,
+            stalled: false,
             previous: None,
         }
     }
     pub fn observe(&mut self, value: Option<u32>) -> bool {
+        self.stalled = false;
         self.available = value.is_some();
         let Some(count) = value else { return false };
         let old = std::mem::replace(&mut self.count, count);
         self.previous = (old < count).then_some(old);
         self.previous.is_some()
+    }
+    pub fn mark_stalled(&mut self) {
+        self.available = false;
+        self.previous = None;
+        self.stalled = true;
     }
 }
 
@@ -318,9 +342,51 @@ mod tests {
             label: "New items".into(),
             role: Control::Toggle,
             title_label: None,
+            title_idle_seconds: None,
             zero_on_bare_link: false,
             unique_window: false,
         }
+    }
+    #[test]
+    fn idle_guard_is_opt_in_and_requires_an_exact_public_title() -> Result<()> {
+        let mut base = example();
+        base.normalize()?;
+        let old = serde_json::to_string(&base)?;
+        assert!(!old.contains("title_idle_seconds"));
+        let mut rule: WebBadge = serde_json::from_str(&old)?;
+        rule.title_idle_seconds = Some(30);
+        assert!(rule.validate().is_err());
+        rule.title_label = label("New mail");
+        for seconds in [0, 29, 3601, u16::MAX] {
+            rule.title_idle_seconds = Some(seconds);
+            assert!(rule.validate().is_err());
+        }
+        for seconds in [30, 300, 3600] {
+            rule.title_idle_seconds = Some(seconds);
+            rule.validate()?;
+        }
+        assert_eq!(rule.title_sample("【3】New mail"), Some((3, 0)));
+        assert_eq!(rule.title_sample("mail【3】New "), Some((3, 4)));
+        assert_eq!(rule.title_sample("mail【3】Private "), None);
+        assert_eq!(rule.title_sample("【9】"), None);
+        Ok(())
+    }
+    #[test]
+    fn stalled_is_not_an_increase_and_keeps_the_last_good_number() -> Result<()> {
+        let mut reading: Reading = serde_json::from_str(r#"{"count":3,"available":true}"#)?;
+        assert_eq!(reading, Reading::initial(3));
+        assert!(!serde_json::to_string(&reading)?.contains("stalled"));
+        assert!(reading.observe(Some(4)));
+        reading.mark_stalled();
+        assert!(reading.stalled);
+        assert!(!reading.available);
+        assert_eq!(reading.previous, None);
+        assert_eq!(reading.count, 4);
+        assert!(!reading.observe(Some(4)));
+        assert_eq!(reading, Reading::initial(4));
+        assert!(reading.observe(Some(5)));
+        assert_eq!(reading.previous, Some(4));
+        Ok(())
     }
     #[test]
     fn public_exact_comparison_only() -> Result<()> {

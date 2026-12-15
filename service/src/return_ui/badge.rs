@@ -21,7 +21,7 @@ use std::{
 /// is never a reason to traverse its contents or request text values.
 fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
     if rule.title_label.is_some()
-        && let Some(n) = page.badge_count(rule)
+        && let Some((n, _)) = page.badge_sample(rule)
     {
         return Ok(Some((page.clone(), n)));
     }
@@ -37,7 +37,7 @@ fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
         );
         let Some(role) = el.role() else { continue };
         if rule.role.accepts(&role) {
-            if let Some(n) = el.badge_count(rule) {
+            if let Some((n, _)) = el.badge_sample(rule) {
                 if seen.is_some() {
                     return Ok(None);
                 }
@@ -59,28 +59,30 @@ fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
     Ok(seen)
 }
 
+// Count and optional title offset. The latter never leaves the AX thread.
+type Sample = (u32, Option<u8>);
 struct Control {
     node: Element,
     page: Element,
     _events: Option<Observer>,
 }
 impl Control {
-    fn current(&self, rule: &WebBadge) -> Option<u32> {
+    fn current(&self, rule: &WebBadge) -> Option<Sample> {
         if self.node != self.page
             && rule.title_label.is_some()
-            && let Some(n) = self.page.badge_count(rule)
+            && let Some(n) = self.page.badge_sample(rule)
         {
             return Some(n);
         }
-        let count = self.node.badge_count(rule)?;
-        if count == 0
+        let sample = self.node.badge_sample(rule)?;
+        if sample.0 == 0
             && self.node != self.page
             && rule.zero_on_bare_link
             && !self.page.confirms_empty_link(rule)
         {
             return None;
         }
-        Some(count)
+        Some(sample)
     }
 }
 struct View {
@@ -94,7 +96,7 @@ impl View {
             control: None,
         })
     }
-    fn read(&mut self, rule: &WebBadge, last: Option<u32>) -> Result<Option<u32>> {
+    fn read(&mut self, rule: &WebBadge, last: Option<u32>) -> Result<Option<Sample>> {
         ax::begin_read();
         // Some sites constantly animate their title. An unchanged control
         // may suppress a scan, but only a full new selection can move state.
@@ -104,10 +106,11 @@ impl View {
             && control.page.origin().as_ref() == Some(&rule.origin)
             && control.page.matches_path(&rule.path)
             && !control.page.busy()
-            && control.current(rule) == Some(prior)
+            && let Some(sample) = control.current(rule)
+            && sample.0 == prior
             && ax::complete()
         {
-            return Ok(last);
+            return Ok(Some(sample));
         }
         let Some(page) = self.bound.selected_page(&rule.origin)? else {
             self.control = None;
@@ -148,7 +151,8 @@ impl View {
                 _events: events,
             });
         }
-        if self.control.as_ref().and_then(|c| c.current(rule)) != Some(n)
+        let sample = self.control.as_ref().and_then(|c| c.current(rule));
+        if sample.map(|v| v.0) != Some(n)
             || self.bound.scope.selected()?.as_ref() != Some(&page)
             || page.origin().as_ref() != Some(&rule.origin)
             || !page.matches_path(&rule.path)
@@ -156,7 +160,7 @@ impl View {
         {
             return Ok(None);
         }
-        Ok(Some(n))
+        Ok(sample)
     }
 }
 
@@ -175,6 +179,7 @@ pub fn preflight(rule: &WebBadge, cursor: &mut Cursor) -> Result<serde_json::Val
     let mut view = View::new(rule, cursor)?;
     let mut read = || {
         complete_read(|| view.read(rule, None))?
+            .map(|sample| sample.0)
             .context("select one available public counter on the exact page")
     };
     let n = read()?;
@@ -214,9 +219,49 @@ impl Stability {
     }
 }
 
+// Opt in only on a site known to rotate a positive title continuously.
+// One deadline on the existing run loop. A layout event, a bare label or
+// a repeated title cannot extend it. A confirmed zero suspends the guard.
+struct Motion {
+    idle: Duration,
+    last: Option<(u32, u8)>,
+    until: Option<Instant>,
+}
+impl Motion {
+    fn new(seconds: u16) -> Self {
+        Self {
+            idle: Duration::from_secs(seconds.into()),
+            last: None,
+            until: None,
+        }
+    }
+    fn update(&mut self, baseline: u32, sample: Option<Sample>, now: Instant) {
+        if baseline == 0 {
+            self.until = None;
+            self.last = None;
+            return;
+        }
+        let at = self.until.get_or_insert(now + self.idle);
+        if let Some((n, Some(offset))) = sample
+            && n == baseline
+            && now < *at
+            && self.last != Some((n, offset))
+        {
+            self.last = Some((n, offset));
+            *at = now + self.idle;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Update {
+    Count(Option<u32>),
+    Stalled,
+}
+
 fn observe(
     mut wake: UnixStream,
-    tx: SyncSender<Option<u32>>,
+    tx: SyncSender<Update>,
     source: Source,
     cursor: Cursor,
     ttl: Duration,
@@ -224,8 +269,11 @@ fn observe(
     let deadline = Instant::now() + ttl;
     // Keep the accessibility objects on their own run loop. Both readers
     // share the same stability and duplicate suppression rules.
-    let mut read: Box<dyn FnMut(Option<u32>) -> Result<Option<u32>>> = match source {
+    let mut motion = None;
+    type ReadCounter = dyn FnMut(Option<u32>) -> Result<Option<Sample>>;
+    let mut read: Box<ReadCounter> = match source {
         Source::WebBadge(rule) => {
+            motion = rule.title_idle_seconds.map(Motion::new);
             let mut view = View::new(&rule, &cursor)?;
             Box::new(move |last| {
                 let result = view.read(&rule, last);
@@ -237,7 +285,7 @@ fn observe(
         }
         Source::WindowBadge(rule) => {
             let view = super::window::View::new(&rule, &cursor)?;
-            Box::new(move |_| view.read(&rule))
+            Box::new(move |_| Ok(view.read(&rule)?.map(|n| (n, None))))
         }
         _ => bail!("missing counter source"),
     };
@@ -250,14 +298,20 @@ fn observe(
         // A browser can change a label while registering or rebuilding its
         // accessibility tree without delivering a notification. Do one full
         // validation after the new binding settles, including on rearm.
-        // An unchanged value never schedules another validation.
-        let last = if after_bind.is_some_and(|at| Instant::now() >= at) {
+        // When the optional guard expires, do one last pinned read so
+        // a simultaneous real increase takes priority over a health hint.
+        let now = Instant::now();
+        let idle = motion
+            .as_ref()
+            .and_then(|m| m.until)
+            .is_some_and(|at| at <= now);
+        let last = if idle || after_bind.is_some_and(|at| now >= at) {
             after_bind = None;
             None
         } else {
             published.flatten()
         };
-        let value = match read(last) {
+        let sample = match read(last) {
             Ok(x) if ax::complete() => {
                 retries = 0;
                 x
@@ -276,13 +330,15 @@ fn observe(
             return Ok(());
         }
         let mut limit = deadline;
-        if let Some(at) = candidate.wait(baseline, value, now) {
+        let value = sample.map(|s| s.0);
+        let settling = candidate.wait(baseline, value, now);
+        if let Some(at) = settling {
             limit = limit.min(at);
         } else if published != Some(value) {
             if published.flatten().is_none() && value.is_some() {
                 after_bind = Some(now + Duration::from_secs(2));
             }
-            tx.send(value)?;
+            tx.send(Update::Count(value))?;
             wake.write_all(&[1])?;
             published = Some(value);
             if let Some(n) = value {
@@ -295,6 +351,18 @@ fn observe(
         if let Some(at) = after_bind {
             limit = limit.min(at);
         }
+        if let Some(motion) = motion.as_mut() {
+            motion.update(baseline, sample, now);
+            if let Some(at) = motion.until {
+                if at > now {
+                    limit = limit.min(at);
+                } else if settling.is_none() {
+                    tx.send(Update::Stalled)?;
+                    wake.write_all(&[1])?;
+                    return Ok(());
+                }
+            }
+        }
         if ax::wait_for_change(limit.saturating_duration_since(Instant::now()))? {
             let burst = Duration::from_millis(350);
             ax::drain_burst(burst.min(limit.saturating_duration_since(Instant::now())))?;
@@ -302,12 +370,12 @@ fn observe(
     }
 }
 
-/// Only a validated count or an explicit pause can cross the reader boundary.
+/// Only a count, pause or one terminal health hint can cross this boundary.
 /// The byte stream integrates the typed channel and EOF with the host kqueue.
 pub struct Reader {
     wake: UnixStream,
-    values: Receiver<Option<u32>>,
-    latest: Option<u32>,
+    values: Receiver<Update>,
+    latest: Update,
     pending: bool,
 }
 impl Reader {
@@ -346,7 +414,13 @@ impl Reader {
                 _ => bail!("counter reader disconnected"),
             }
         }
-        self.pending = state.observe(self.latest);
+        self.pending = match self.latest {
+            Update::Count(value) => state.observe(value),
+            Update::Stalled => {
+                state.mark_stalled();
+                true
+            }
+        };
         Ok(self.pending)
     }
 }
@@ -354,6 +428,34 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_motion_of_the_validated_positive_title_extends_the_deadline() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut guard = Motion::new(30);
+        guard.update(0, Some((0, Some(0))), t);
+        assert_eq!(guard.until, None);
+        guard.update(3, Some((3, Some(0))), t);
+        guard.update(3, Some((3, Some(0))), at(10));
+        guard.update(3, Some((3, None)), at(15));
+        guard.update(3, None, at(16));
+        guard.update(3, Some((9, Some(4))), at(18));
+        assert_eq!(guard.until, Some(at(30)));
+        guard.update(3, Some((3, Some(8))), at(20));
+        assert_eq!(guard.until, Some(at(50)));
+        guard.update(3, Some((3, Some(9))), at(50));
+        assert_eq!(guard.until, Some(at(50)), "one terminal event, no polling");
+        guard.update(0, Some((0, None)), at(51));
+        assert_eq!(guard.until, None);
+    }
+    #[test]
+    fn losing_the_number_on_rearm_still_protects_a_positive_baseline() {
+        let now = Instant::now();
+        let mut guard = Motion::new(90);
+        guard.update(4, None, now);
+        guard.update(4, Some((4, None)), now + Duration::from_secs(1));
+        assert_eq!(guard.until, Some(now + Duration::from_secs(90)));
+    }
     #[test]
     fn reject_short_spikes_coalesce_bursts_and_delay_resets() {
         let t = Instant::now();

@@ -742,6 +742,7 @@ fn long_counter_reconnect_reports_its_generation_without_consuming_it() -> Resul
         label: "Unread".into(),
         role: Control::Toggle,
         title_label: None,
+        title_idle_seconds: None,
         zero_on_bare_link: false,
         unique_window: true,
     };

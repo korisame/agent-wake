@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let a web counter report one loss of expected title motion. Keep the last confirmed count and flag the gap separately from an increase.
+
 - Let a person request a one-time recheck from the dashboard or CLI when there is no reliable automatic return event. A manual check-in cannot mark a browser watch as complete.
 - Document private, single-use file signals for workflows on another device. Test the local reader with synthetic cloud folder layouts.
 

@@ -208,16 +208,20 @@ impl Element {
                 .counter_label()
                 .is_some_and(|title| rule.confirms_empty_link(&title))
     }
-    pub fn badge_count(&self, rule: &agent_wake::web_badge::WebBadge) -> Option<u32> {
+    pub fn badge_sample(
+        &self,
+        rule: &agent_wake::web_badge::WebBadge,
+    ) -> Option<(u32, Option<u8>)> {
         let role = self.role()?;
         if role == "AXWebArea" {
             rule.title_label.as_ref()?;
-            return rule.title_value(&self.counter_label()?);
+            let (n, offset) = rule.title_sample(&self.counter_label()?)?;
+            return Some((n, Some(offset)));
         }
         if !rule.role.accepts(&role) {
             return None;
         }
-        rule.value(&self.counter_label()?)
+        Some((rule.value(&self.counter_label()?)?, None))
     }
     pub fn public_label(&self, role: &str) -> Option<(Role, String, Option<bool>)> {
         let kind = match role {

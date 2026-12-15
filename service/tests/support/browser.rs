@@ -591,8 +591,62 @@ fn web_badge_arrival_rearm_and_delivery() -> Result<()> {
     assert_eq!(consume("2")?["state"], "matched");
     assert_eq!(read()?["cursor"]["badge"]["count"], 9);
     assert!(resume("1").is_err());
-    assert_eq!(resume("2")?["state"], "armed");
-    support::run(&h, &["stop", id, "--generation", "3"])?;
+    // A once-rotated title is now frozen at 9. No more DOM changes.
+    let guard = |gen_id, seconds| {
+        support::run(
+            &h,
+            &[
+                "rearm",
+                id,
+                "--generation",
+                gen_id,
+                "--title-idle-seconds",
+                seconds,
+            ],
+        )
+    };
+    assert!(guard("1", "30").is_err());
+    assert!(guard("2", "29").is_err());
+    assert_eq!(read()?["generation"], 2);
+    let guarded = guard("2", "30")?;
+    assert_eq!(guarded["state"], "armed");
+    assert_eq!(guarded["generation"], 3);
+    assert_eq!(read()?["source"]["title_idle_seconds"], 30);
+    assert!(
+        support::run(&h, &arm).is_err(),
+        "guard cannot bypass duplicate protection"
+    );
+    let idle = support::command(
+        &h,
+        &[
+            "await",
+            id,
+            "--generation",
+            "3",
+            "--timeout",
+            "48",
+            "--finish",
+        ],
+    )
+    .output()?;
+    assert!(!idle.status.success());
+    let hint: serde_json::Value = serde_json::from_slice(&idle.stdout)?;
+    assert_eq!(hint["counter_stalled"], true);
+    assert_eq!(hint["counter_available"], false);
+    let paused = read()?;
+    assert_eq!(paused["cursor"]["badge"]["count"], 9);
+    assert!(paused["cursor"]["badge"]["previous"].is_null());
+    assert_eq!(paused["cursor"]["badge"]["stalled"], true);
+    assert!(!paused.to_string().contains("Inbox mail test"));
+    writeln!(changes, "data: badge 10 rotate\n")?;
+    assert_eq!(guard("3", "0")?["generation"], 4);
+    assert_eq!(consume("4")?["state"], "matched");
+    let live = read()?;
+    assert!(live["source"]["title_idle_seconds"].is_null());
+    assert!(live["cursor"]["badge"]["stalled"].is_null());
+    assert_eq!(live["cursor"]["badge"]["previous"], 9);
+    assert_eq!(live["cursor"]["badge"]["count"], 10);
+    support::run(&h, &["stop", id, "--generation", "4"])?;
     assert!(read().is_err());
     writeln!(changes, "data: badge 9 replace\n")?;
     let basic_check: Vec<_> = check[..check.len() - 2].to_vec();
