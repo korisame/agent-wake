@@ -73,7 +73,9 @@ check_tables() (
     metadata=$(stat -f '%u %Lp %l' "$@") || die 'Missing language resource'
     n=0
     while read -r owner mode links;do
-      [ "$owner" = "$uid" ] && [ "$((0$mode & 0022))" -eq 0 ] || die 'Unsafe language resource'
+      if [ "$owner" != "$uid" ] || [ "$((0$mode & 0022))" -ne 0 ];then
+        die 'Unsafe language resource'
+      fi
       n=$((n+1))
       if [ "$((n%2))" = 0 ];then [ "$links" = 1 ] || die 'Linked language table';fi
     done <<EOF
