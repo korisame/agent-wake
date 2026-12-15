@@ -2,9 +2,6 @@
 // raw watch file, session, command line or free-form error crosses this boundary.
 import Foundation
 
-private let italian = Locale.preferredLanguages.first?.hasPrefix("it") == true
-func L(_ it: String, _ en: String) -> String { italian ? it : en }
-
 struct DashboardLaunch {
     let menuOnly: Bool
     let showIcon: Bool
@@ -28,9 +25,9 @@ enum Page: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .active: return L("Attive", "Active")
-        case .attention: return L("Da verificare", "Needs review")
-        case .history: return L("Cronologia", "History")
+        case .active: return L("Active")
+        case .attention: return L("Needs review")
+        case .history: return L("History")
         }
     }
     var symbol: String {
@@ -53,8 +50,8 @@ private func agent(_ key: String) -> String {
     case "claude": return "Claude Code"
     case "grok": return "Grok Build"
     case "opencode": return "OpenCode"
-    case "wait": return L("Locale", "Local")
-    default: return L("Altro", "Other")
+    case "wait": return L("Local")
+    default: return L("Other")
     }
 }
 
@@ -68,15 +65,15 @@ enum SourceGroup: CaseIterable {
         case .outlook: return "Outlook"
         case .telegram: return "Telegram"
         case .instagram: return "Instagram"
-        case .alerts: return L("Notifiche","Notifications")
-        case .files: return L("File", "Files")
-        case .agents: return L("Agenti", "Agents")
-        case .web: return "Web"
-        case .handoff: return L("Interventi", "Manual steps")
-        case .process: return L("Processi", "Processes")
-        case .signal: return L("Segnali", "Signals")
-        case .usage: return L("Quote", "Usage")
-        case .other: return L("Altro", "Other")
+        case .alerts: return L("Notifications")
+        case .files: return L("Files")
+        case .agents: return L("Agents")
+        case .web: return L("Web")
+        case .handoff: return L("Manual steps")
+        case .process: return L("Processes")
+        case .signal: return L("Signals")
+        case .usage: return L("Usage")
+        case .other: return L("Other")
         }
     }
     var symbol: String {
@@ -138,22 +135,22 @@ struct Watch: Decodable, Equatable {
     }
     var origin: String {
         switch source {
-        case "mail_set": return L("Gruppo Mail", "Mail set")
-        case "app_alert": return L("Notifica app", "App notification")
-        case _ where source.hasSuffix("_alert"): return L("Notifica ", "") + group.label + L("", " alert")
-        case "codex_usage": return L("Quota Codex", "Codex usage")
-        case "agy_usage": return L("Quota Antigravity", "Antigravity usage")
-        case "beeper_requests": return L("Richieste Beeper", "Beeper requests")
-        case "artifact": return L("File pronto", "File ready")
-        case "log_line": return "Log"
-        case "arrival": return L("Nuovo file", "New file")
-        case "process": return L("Processo", "Process")
+        case "mail_set": return L("Mail set")
+        case "app_alert": return L("App notification")
+        case _ where source.hasSuffix("_alert"): return L("{0} alert", group.label)
+        case "codex_usage": return L("Codex usage")
+        case "agy_usage": return L("Antigravity usage")
+        case "beeper_requests": return L("Beeper requests")
+        case "artifact": return L("File ready")
+        case "log_line": return L("Log")
+        case "arrival": return L("New file")
+        case "process": return L("Process")
         case "turn": return agent(harness ?? "")
-        case "signal": return L("Segnale", "Signal")
-        case "handoff": return L("Passaggio manuale", "Manual step")
-        case "check_in": return L("Rientro manuale", "Check-in")
-        case "web_badge": return L("Contatore web","Web counter")
-        case "window_badge": return L("Contatore app","App counter")
+        case "signal": return L("Signal")
+        case "handoff": return L("Manual step")
+        case "check_in": return L("Check-in")
+        case "web_badge": return L("Web counter")
+        case "window_badge": return L("App counter")
         default: return group.label
         }
     }
@@ -171,7 +168,7 @@ struct Watch: Decodable, Equatable {
     }
     var route: String { "\(origin)  →  \(destination)" }
     var subtitle: String {
-        "\(route)   ·   \(L("Ciclo", "Cycle")) \(cycle)"
+        "\(route)   ·   \(L("Cycle")) \(cycle)"
     }
     var live: Bool {
         action == nil && ["starting","armed","retrying","needs_host","dispatching"].contains(phase)
@@ -200,77 +197,75 @@ struct Watch: Decodable, Equatable {
     }
 
     func status(_ now: Int64) -> (text: String, tone: Tone) {
-        if ending == "failed" { return (L("Errore origine","Source failed"), .red) }
-        if ending == "interrupted" { return (L("Interrotta","Interrupted"), .orange) }
+        if ending == "failed" { return (L("Source failed"), .red) }
+        if ending == "interrupted" { return (L("Interrupted"), .orange) }
         if let action {
             switch action {
-            case "stopped": return (L("Fermata", "Stopped"), .gray)
-            case "rearmed": return (L("Riarmata", "Rearmed"), .blue)
-            default: return (L("Chiusa", "Closed"), .gray)
+            case "stopped": return (L("Stopped"), .gray)
+            case "rearmed": return (L("Rearmed"), .blue)
+            default: return (L("Closed"), .gray)
             }
         }
         if let issue {
             switch issue {
-            case "mail_access": return (L("Accesso Mail", "Mail access"), .orange)
-            case "mail_reader": return (L("Lettore Mail", "Mail reader"), .orange)
-            case "client_closed": return (L("App chiusa", "App closed"), .orange)
-            case "unfiltered": return (L("Senza filtro", "Unfiltered"), .orange)
-            case "page": return (L("Pagina in pausa","Page paused"), .orange)
-            case "counter_stalled": return (L("Contatore fermo","Counter stalled"), .orange)
-            case "session": return (L("Sessione", "Session"), .orange)
-            case "listener": return (L("Servizio fermo", "Service offline"), .orange)
-            default: return (L("Da verificare", "Needs review"), .orange)
+            case "mail_access": return (L("Mail access"), .orange)
+            case "mail_reader": return (L("Mail reader"), .orange)
+            case "client_closed": return (L("App closed"), .orange)
+            case "unfiltered": return (L("Unfiltered"), .orange)
+            case "page": return (L("Page paused"), .orange)
+            case "counter_stalled": return (L("Counter stalled"), .orange)
+            case "session": return (L("Session"), .orange)
+            case "listener": return (L("Service offline"), .orange)
+            default: return (L("Needs review"), .orange)
             }
         }
-        if let reviewAt, reviewAt <= now { return (L("Da verificare","Needs review"), .orange) }
-        if allowsCheckIn(now) { return (L("Tocca a te", "Your turn"), .blue) }
+        if let reviewAt, reviewAt <= now { return (L("Needs review"), .orange) }
+        if allowsCheckIn(now) { return (L("Your turn"), .blue) }
         switch phase {
-        case "armed": return (L("In ascolto", "Listening"), .green)
-        case "starting": return (L("Avvio", "Starting"), .blue)
-        case "retrying": return (L("Nuovo tentativo", "Retrying"), .orange)
-        case "dispatching": return (L("In consegna", "Dispatching"), .blue)
-        case "matched": return (L("Rilevata", "Matched"), .green)
-        case "resumed": return (L("Ripresa", "Resumed"), .blue)
-        case "queued": return (L("In coda", "Queued"), .blue)
-        case "expired": return (L("Scaduta", "Expired"), .gray)
-        case "failed": return (L("Errore", "Failed"), .red)
-        default: return (L("Da verificare", "Needs review"), .orange)
+        case "armed": return (L("Listening"), .green)
+        case "starting": return (L("Starting"), .blue)
+        case "retrying": return (L("Retrying"), .orange)
+        case "dispatching": return (L("Dispatching"), .blue)
+        case "matched": return (L("Matched"), .green)
+        case "resumed": return (L("Resumed"), .blue)
+        case "queued": return (L("Queued"), .blue)
+        case "expired": return (L("Expired"), .gray)
+        case "failed": return (L("Failed"), .red)
+        default: return (L("Needs review"), .orange)
         }
     }
 
     func note(_ now: Int64) -> String? {
         if let action {
             switch action {
-            case "rearmed": return L("L’attesa è ripartita con un nuovo ciclo.", "The watch was rearmed for another cycle.")
-            case "stopped": return L("Il monitoraggio è stato fermato.", "Monitoring was stopped.")
-            default: return L("Ciclo chiuso. L’esito del lavoro va verificato alla fonte.", "Cycle closed. Check the actual outcome at the source.")
+            case "rearmed": return L("The watch was rearmed for another cycle.")
+            case "stopped": return L("Monitoring was stopped.")
+            default: return L("Cycle closed. Check the actual outcome at the source.")
             }
         }
         switch issue {
-        case "mail_access": return L("Verifica l’accesso completo al disco di Agent Wake Mail Reader.", "Check Full Disk Access for Agent Wake Mail Reader.")
-        case "mail_reader": return L("Verifica la versione e l’accesso di Agent Wake Mail Reader.", "Check the version and access of Agent Wake Mail Reader.")
-        case "client_closed": return L("Riapri l’app di origine e verifica la ripresa dell’attesa.", "Reopen the source app and check that the watch resumes.")
-        case "listener": return L("Verifica il servizio con agent-wake doctor.", "Check the service with agent-wake doctor.")
-        case "page": return L("Riapri la scheda originale e verifica il contatore.", "Return to the original tab and check its counter.")
-        case "counter_stalled": return L("Il titolo ha smesso di scorrere. Verifica la casella e la sincronizzazione prima di riattivare l’attesa.",
-                                         "The title stopped scrolling. Check the inbox and sync status before rearming.")
-        case "unfiltered": return L("Il lettore attuale non può filtrare gli eventi di routine.", "This reader cannot filter routine events.")
-        case "session": return L("Verifica la sessione di destinazione prima di riprovare.", "Verify the destination session before retrying.")
+        case "mail_access": return L("Check Full Disk Access for Agent Wake Mail Reader.")
+        case "mail_reader": return L("Check the version and access of Agent Wake Mail Reader.")
+        case "client_closed": return L("Reopen the source app and check that the watch resumes.")
+        case "listener": return L("Check the service with agent-wake doctor.")
+        case "page": return L("Return to the original tab and check its counter.")
+        case "counter_stalled": return L("The title stopped scrolling. Check the inbox and sync status before rearming.")
+        case "unfiltered": return L("This reader cannot filter routine events.")
+        case "session": return L("Verify the destination session before retrying.")
         default: break
         }
         if needsReview(now) {
-            return L("Verifica la fonte e la sessione prima di riprovare.", "Check the source and session before retrying.")
+            return L("Check the source and session before retrying.")
         }
         if allowsCheckIn(now) {
-            return L("Quando hai finito il passaggio manuale, chiedi di ricontrollare la fonte.",
-                     "After the manual step, ask the waiting task to check the source again.")
+            return L("After the manual step, ask the waiting task to check the source again.")
         }
         if source.hasSuffix("_alert") {
-            return L("Segnale di macOS per l’intera app. Controlla il profilo e il messaggio alla fonte.", "App-wide macOS alert. Verify the account and message at the source.")
+            return L("App-wide macOS alert. Verify the account and message at the source.")
         }
         switch phase {
-        case "queued", "resumed": return L("La ripresa va confermata nella sessione di destinazione.", "Check the destination session to confirm the handoff.")
-        case "matched": return L("Evento registrato. Il risultato resta disponibile per chi lo attende.", "Event recorded. The result is still available to its consumer.")
+        case "queued", "resumed": return L("Check the destination session to confirm the handoff.")
+        case "matched": return L("Event recorded. The result is still available to its consumer.")
         default: return nil
         }
     }
@@ -337,9 +332,9 @@ enum CalendarText {
         let calendar = Calendar.autoupdatingCurrent
         if full { return date.formatted(date: .abbreviated, time: .standard) }
         let time = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDateInToday(date) { return "\(L("Oggi", "Today")) \(time)" }
-        if calendar.isDateInTomorrow(date) { return "\(L("Domani", "Tomorrow")) \(time)" }
-        if calendar.isDateInYesterday(date) { return "\(L("Ieri", "Yesterday")) \(time)" }
+        if calendar.isDateInToday(date) { return L("Today {0}", time) }
+        if calendar.isDateInTomorrow(date) { return L("Tomorrow {0}", time) }
+        if calendar.isDateInYesterday(date) { return L("Yesterday {0}", time) }
         if !calendar.isDate(date, equalTo: Date(), toGranularity: .year) {
             return date.formatted(date: .numeric, time: .omitted)
         }

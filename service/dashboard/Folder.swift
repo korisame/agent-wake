@@ -30,12 +30,12 @@ struct FolderStatus: Equatable {
     var pending: Bool { phase == .starting || phase == .listening || phase == .stopping }
     var label: String {
         switch phase {
-        case .starting: return L("Preparazione…","Starting…")
-        case .listening: return L("In ascolto","Listening")
-        case .stopping: return L("Arresto…","Stopping…")
-        case .ready: return L("Nuovo file rilevato","New file detected")
-        case .timeout: return L("Tempo scaduto","Timed out")
-        case .failed: return L("Verifica la cartella e i permessi","Check folder and access")
+        case .starting: return L("Starting…")
+        case .listening: return L("Listening")
+        case .stopping: return L("Stopping…")
+        case .ready: return L("New file detected")
+        case .timeout: return L("Timed out")
+        case .failed: return L("Check folder and access")
         }
     }
 
@@ -166,8 +166,8 @@ final class FolderOptions: Canvas {
 
     init() {
         super.init(frame:NSRect(x:0,y:0,width:452,height:77))
-        let extensionLabel = label(L("Estensione","Extension"),size:13,alignment:.right)
-        let timeoutLabel = label(L("Durata massima","Time limit"),size:13,alignment:.right)
+        let extensionLabel = label(L("Extension"),size:13,alignment:.right)
+        let timeoutLabel = label(L("Time limit"),size:13,alignment:.right)
         extensionLabel.frame = NSRect(x:0,y:8,width:163,height:22)
         timeoutLabel.frame = NSRect(x:0,y:41,width:163,height:22)
         format.addItems(withObjectValues:["pdf","csv","xlsx","docx","zip","jpg","png","mp4","mov","dmg","json"])
@@ -178,8 +178,8 @@ final class FolderOptions: Canvas {
         duration.segmentStyle = .rounded
         duration.trackingMode = .selectOne
         for (index,seconds) in times.enumerated() {
-            let suffix = seconds >= 3600 ? "h" : "min"
-            duration.setLabel("\(seconds >= 3600 ? seconds/3600 : seconds/60) \(suffix)",forSegment:index)
+            let title = seconds >= 3600 ? L("{0} h", seconds/3600) : L("{0} min", seconds/60)
+            duration.setLabel(title,forSegment:index)
         }
         duration.selectedSegment = 1
         duration.frame = NSRect(x:172,y:36,width:256,height:29)
@@ -216,7 +216,7 @@ final class FolderBanner: Canvas {
         }
         action.action = #selector(act)
         reveal.action = #selector(showFile)
-        reveal.title = L("Mostra nel Finder","Show in Finder")
+        reveal.title = L("Show in Finder")
         addSubview(glyph)
     }
     required init?(coder:NSCoder) { nil }
@@ -233,7 +233,7 @@ final class FolderBanner: Canvas {
         text.toolTip = text.stringValue
         reveal.isHidden = !ready
         action.isEnabled = state.phase != .stopping
-        action.title = state.pending ? L("Ferma","Stop") : L("Chiudi","Dismiss")
+        action.title = state.pending ? L("Stop") : L("Dismiss")
         needsLayout = true
         needsDisplay = true
     }

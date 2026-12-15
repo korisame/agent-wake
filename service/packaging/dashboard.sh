@@ -48,8 +48,40 @@ cli_ready() {
 # Never replace an unknown or modified application, even if it is signed.
 receipt() (
   cd "$1"
-  shasum -a 256 Contents/Info.plist 'Contents/MacOS/Agent Wake' \
+  export LC_ALL=C
+  set -- Contents/Info.plist 'Contents/MacOS/Agent Wake' \
     Contents/Resources/AgentWake.icns Contents/_CodeSignature/CodeResources
+  for file in Contents/Resources/*.lproj/Localizable.strings;do
+    if [ -f "$file" ];then set -- "$@" "$file";fi
+  done
+  shasum -a 256 "$@"
+)
+# Check all language resources in one stat call per validation. Check every
+# parent first, so even a link to a valid signed table is never followed.
+check_tables() (
+  cd "$1/Contents/Resources" || die 'Cannot inspect dashboard resources'
+  set --
+  for directory in ./*.lproj;do
+    [ ! -L "$directory" ] || die 'Unexpected link in app resources'
+    [ -e "$directory" ] || continue
+    [ -d "$directory" ] || die 'Expected a localization directory'
+    file="$directory/Localizable.strings"
+    { [ ! -L "$file" ] && [ -f "$file" ]; } || die 'Expected a language table'
+    set -- "$@" "$directory" "$file"
+  done
+  if [ "$#" -gt 0 ];then
+    metadata=$(stat -f '%u %Lp %l' "$@") || die 'Missing language resource'
+    n=0
+    while read -r owner mode links;do
+      [ "$owner" = "$uid" ] && [ "$((0$mode & 0022))" -eq 0 ] || die 'Unsafe language resource'
+      n=$((n+1))
+      if [ "$((n%2))" = 0 ];then [ "$links" = 1 ] || die 'Linked language table';fi
+    done <<EOF
+$metadata
+EOF
+    [ "$n" = "$#" ] || die 'Incomplete language resources'
+  fi
+  echo "$#"
 )
 validate() {
   check_private_file "$2"
@@ -62,7 +94,10 @@ validate() {
     "$1/Contents/Resources/AgentWake.icns" "$1/Contents/_CodeSignature/CodeResources";do
     check_private_file "$path"
   done
-  [ "$(find "$1" -mindepth 1 -print | wc -l)" -eq 8 ] || die 'Preserving unexpected app content'
+  # Older receipts cover eight entries. Each native localization adds exactly
+  # one owned directory and table. Do not accept extra files in either layout.
+  resources=$(check_tables "$1") || die 'Check the dashboard language files'
+  [ "$(find "$1" -mindepth 1 -print | wc -l)" -eq "$((8+resources))" ] || die 'Preserving unexpected app content'
   [ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist")" = "$id" ] || die 'Wrong app'
   [ "$(receipt "$1")" = "$(cat "$2")" ] || die 'Dashboard modified, preserve and reconcile first'
   codesign --verify --strict "$1"
@@ -110,6 +145,16 @@ bundle="$tmp/Agent Wake.app"
 if [ "$action" = install ];then
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$tmp/AgentWake.iconset"
   cp packaging/Dashboard-Info.plist "$bundle/Contents/Info.plist"
+  [ -s dashboard/en.strings ] || die 'Missing English dashboard text'
+  for table in dashboard/*.strings;do
+    lang=${table##*/}
+    lang=${lang%.strings}
+    case "$lang" in ''|*[!A-Za-z-]*) die 'Invalid dashboard localization';;esac
+    { [ -f "$table" ] && [ ! -L "$table" ]; } || die 'Expected a regular strings file'
+    destination="$bundle/Contents/Resources/$lang.lproj"
+    mkdir "$destination"
+    plutil -convert binary1 -o "$destination/Localizable.strings" "$table"
+  done
   xcrun swiftc -parse-as-library -swift-version 5 -Osize -whole-module-optimization \
     -target "$(uname -m)-apple-macos14.0" dashboard/*.swift -o "$bundle/Contents/MacOS/Agent Wake"
   xcrun swift packaging/DashboardIcon.swift "$tmp/AgentWake.iconset"

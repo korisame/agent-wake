@@ -17,13 +17,13 @@ final class Headings: Canvas {
     override func draw(_ dirtyRect: NSRect) {
         let columns = Columns(bounds.size)
         let font = NSFont.systemFont(ofSize:10.5,weight:.semibold)
-        Ink.text(L("ATTESA","WATCH"), columns.title, font:font, color:Ink.muted, spacing:0.6)
-        Ink.text(L("STATO","STATUS"),columns.state,font:font,color:Ink.muted,spacing:0.6)
+        Ink.text(L("WATCH"), columns.title, font:font, color:Ink.muted, spacing:0.6)
+        Ink.text(L("STATUS"),columns.state,font:font,color:Ink.muted,spacing:0.6)
         let label: String
         switch page {
-        case .active: label = L("SCADENZA","DEADLINE")
-        case .history: label = L("DATA","WHEN")
-        case .attention: label = L("AGGIORNATA","UPDATED")
+        case .active: label = L("DEADLINE")
+        case .history: label = L("WHEN")
+        case .attention: label = L("UPDATED")
         }
         Ink.text(label,columns.time,font:font,color:Ink.muted,align:.right,spacing:0.6)
         Ink.line.setFill()
@@ -88,7 +88,7 @@ final class WatchCell: NSTableCellView {
         case .history: timeLabel = CalendarText.format(watch.at)
         case .attention: timeLabel = CalendarText.format(watch.changed)
         case .active:
-            timeLabel = watch.until == nil ? L("Senza limite","No deadline") : CalendarText.format(watch.until)
+            timeLabel = watch.until == nil ? L("No deadline") : CalendarText.format(watch.until)
         }
         let line = [title, subtitle, status.text, timeLabel].joined(separator:", ")
         setAccessibilityElement(true)
@@ -157,19 +157,19 @@ final class Detail: Canvas {
             data.toolTip = value
             y += 25
         }
-        field(L("Ciclo","Cycle"),watch.cycle)
+        field(L("Cycle"),watch.cycle)
         if watch.since > 0 {
-            field(L("Osserva dal","Watching since"),CalendarText.format(watch.since,full:true))
+            field(L("Watching since"),CalendarText.format(watch.since,full:true))
         }
-        field(L("Aggiornata","Updated"),CalendarText.format(watch.changed,full:true))
+        field(L("Updated"),CalendarText.format(watch.changed,full:true))
         if watch.action != nil {
-            field(L("Registrata","Recorded"),CalendarText.format(watch.at,full:true))
+            field(L("Recorded"),CalendarText.format(watch.at,full:true))
         }
         if watch.until != nil || watch.live {
-            field(L("Scadenza","Deadline"),watch.until == nil ? L("Senza limite","None") : CalendarText.format(watch.until,full:true))
+            field(L("Deadline"),watch.until == nil ? L("None") : CalendarText.format(watch.until,full:true))
         }
         if watch.skipped > 0 {
-            field(L("Eventi filtrati","Filtered events"),String(watch.skipped))
+            field(L("Filtered events"),String(watch.skipped))
         }
         if let note = watch.note(now) {
             let info = NSTextField(wrappingLabelWithString: note)
@@ -183,7 +183,7 @@ final class Detail: Canvas {
         }
 
         if allowStop && watch.allowsCheckIn(now) {
-            let button = NSButton(title:L("Chiedi una verifica…","Request a recheck…"),
+            let button = NSButton(title:L("Request a recheck…"),
                                   target:self,action:#selector(checkIn))
             button.bezelStyle = .rounded
             button.frame = NSRect(x:16,y:y,width:324,height:32)
@@ -195,12 +195,12 @@ final class Detail: Canvas {
         identifier.frame = NSRect(x:20,y:y+22,width:97,height:18)
         identifier.toolTip = watch.id
         if allowStop && watch.stoppable {
-            let stop = NSButton(title:L("Ferma…","Stop…"),target:self,action:#selector(stopPending))
+            let stop = NSButton(title:L("Stop…"),target:self,action:#selector(stopPending))
             stop.bezelStyle = .rounded
             stop.frame = NSRect(x:122,y:y+14,width:103,height:32)
             addSubview(stop)
         }
-        copyButton = NSButton(title:L("Copia ID","Copy ID"),target:self,action:#selector(copyID))
+        copyButton = NSButton(title:L("Copy ID"),target:self,action:#selector(copyID))
         copyButton.bezelStyle = .rounded
         copyButton.frame = NSRect(x:227,y:y+14,width:112,height:32)
         addSubview(copyButton)
@@ -226,6 +226,6 @@ final class Detail: Canvas {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         let ok = pasteboard.setString(id,forType:.string)
-        copyButton.title = ok ? L("Copiato","Copied") : L("Riprova","Retry")
+        copyButton.title = ok ? L("Copied") : L("Retry")
     }
 }

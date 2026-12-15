@@ -6,6 +6,7 @@
 
 - Try a real export event in a disposable folder with `sh packaging/first-wake.sh`. Use `--for 30m` to set a fixed lifetime from registration and short units such as `--timeout 15m` on foreground waits.
 - Add a small optional macOS dashboard with active watches, a review queue, bounded local history and an opt-in menu bar icon. Keep names hidden initially. A confirmed stop preserves a newer cycle or a result that arrived during confirmation.
+- Localize the dashboard, file picker controls, menus and confirmations in 11 languages and regional variants. Pick a language per app in macOS. Verify the signed language tables on installation, upgrade and removal.
 - Wait for one new download or export from the dashboard with ⌘N. Add optional direct-parent exit detection to `listen` so a temporary wait can stop when its caller exits.
 - Let a person request a one-time recheck from the dashboard or CLI when there is no reliable automatic return event. A manual check-in cannot mark a browser watch as complete.
 - Add `listen` for a single foreground wait without installing a listener. Support one-time checks, cancellation with client cleanup and `arrival` for new stable files when a producer chooses the final name. Accept shell status via `emit --exit-code`.

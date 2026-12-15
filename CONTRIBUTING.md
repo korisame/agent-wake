@@ -37,6 +37,8 @@ For a new source, define the identity, the initial cursor, the subscription and 
 
 For dashboard changes, build the current CLI and run `sh tests/dashboard.sh`. Check the native window at normal and minimum width in both appearances. Use synthetic records from `tests/DashboardTests.swift` for screenshots. A contributor's home directory, screen, notifications and case names must never appear in the repository. For live checks requiring an existing client session, follow the [opt-in test notes](docs/operations.md#reproducible-checks).
 
+Keep dashboard text in `service/dashboard/<language>.strings`, with one entry per line. Use an English literal in `L("…")` and as the key in every table. Keep commands, product names and shortcuts intact. Move `{0}` and `{1}` as needed for natural word order. The app inserts values after localization. Never use a case name or an identifier as a key. For a new language, update the test inventory and the [language list](docs/dashboard.md#choose-a-language). Check that the installed app selects the intended language, including regional preferences.
+
 ## Source release
 
 Both full macOS jobs build the source archive from the committed tree, check its digest and run the installation, dashboard, skill and restart tests from the extracted package. The minimum Rust job builds directly from the checkout. Keep the two paths usable without any local profile or preinstalled Agent Wake service.

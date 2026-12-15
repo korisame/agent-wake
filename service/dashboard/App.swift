@@ -151,10 +151,9 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         let warning = failed || attention > 0 || (snapshot?.quarantined ?? 0) > 0 || snapshot?.history == "unavailable"
             || fileStatus?.tone == .orange
         let count = (snapshot?.active.count ?? 0) + (fileStatus?.pending == true ? 1 : 0)
-        var summary = failed ? L("Stato non verificato","Status unavailable") :
-            snapshot == nil ? L("Caricamento…","Loading…") :
-            L("\(count) attive · \(attention) da verificare",
-              "\(count) active · \(attention) need review")
+        var summary = failed ? L("Status unavailable") :
+            snapshot == nil ? L("Loading…") :
+            L("{0} active · {1} for review", count, attention)
         if let fileStatus { summary += "  ·  \(fileStatus.label)" }
         let symbol = fileStatus?.phase == .ready ? "checkmark.circle.fill" : "waveform.path.ecg"
         let image = NSImage(systemSymbolName:warning ? "exclamationmark.circle" : symbol,
@@ -200,14 +199,14 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         entry.image = NSImage(systemSymbolName:page.symbol,accessibilityDescription:nil)
         return entry
     }
-    private var quitItem: NSMenuItem { item(L("Esci dalla dashboard","Quit dashboard"),#selector(quit),"q") }
+    private var quitItem: NSMenuItem { item(L("Quit dashboard"),#selector(quit),"q") }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === status?.menu else { return }
         menu.removeAllItems()
         menu.addItem(item("Agent Wake",nil))
         if failed || snapshot == nil {
-            menu.addItem(item(failed ? L("Stato non verificato","Status unavailable") : L("Caricamento…","Loading…"),nil))
+            menu.addItem(item(failed ? L("Status unavailable") : L("Loading…"),nil))
         } else if let snapshot {
             for page in Page.allCases {
                 let count = snapshot.watches(page,now:CalendarText.now).count +
@@ -217,12 +216,12 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         }
         menu.addItem(.separator())
         if let fileStatus {
-            menu.addItem(pageItem(.active,title:"\(L("File","File"))  ·  \(fileStatus.label)"))
+            menu.addItem(pageItem(.active,title:"\(L("File"))  ·  \(fileStatus.label)"))
         } else {
-            menu.addItem(item(L("Attendi un file…","Wait for a file…"),#selector(chooseFolder)))
+            menu.addItem(item(L("Wait for a file…"),#selector(chooseFolder)))
         }
-        menu.addItem(pageItem(.active,title:L("Apri Agent Wake","Open Agent Wake")))
-        menu.addItem(item(L("Nascondi icona e apri finestra","Hide icon and show window"),#selector(hideMenu)))
+        menu.addItem(pageItem(.active,title:L("Open Agent Wake")))
+        menu.addItem(item(L("Hide icon and show window"),#selector(hideMenu)))
         menu.addItem(quitItem)
     }
 
@@ -250,15 +249,14 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         chooser.resolvesAliases = false
         chooser.accessoryView = options
         chooser.isAccessoryViewDisclosed = true
-        chooser.prompt = L("Avvia attesa","Start watch")
-        chooser.message = L("Scegli la cartella del prossimo file. Prima di scaricarlo, aspetta «In ascolto». Uscire dalla dashboard ferma questa attesa.",
-            "Choose a folder for the next file. Wait for “Listening” before downloading. Quitting the dashboard stops this watch.")
+        chooser.prompt = L("Start watch")
+        chooser.message = L("Choose a folder for the next file. Wait for “Listening” before downloading. Quitting the dashboard stops this watch.")
         chooser.beginSheetModal(for:window) { [weak self] reply in
             guard let self, reply == .OK, let url = chooser.url else { return }
             guard let request = options.request(url) else {
                 let alert = NSAlert()
-                alert.messageText = L("Scegli una cartella e un’estensione valida","Choose a folder and a valid extension")
-                alert.informativeText = L("Usa l’estensione finale, ad esempio pdf o csv.","Use the final file extension, such as pdf or csv.")
+                alert.messageText = L("Choose a folder and a valid extension")
+                alert.informativeText = L("Use the final file extension, such as pdf or csv.")
                 alert.beginSheetModal(for:window)
                 return
             }
@@ -313,17 +311,17 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
 
     private func settings(_ sender: NSButton) {
         let menu = NSMenu()
-        menu.addItem(item(L("Cronologia locale","Local history"),nil))
+        menu.addItem(item(L("Local history"),nil))
         if let snapshot, !failed && snapshot.history != "unavailable" && !changing {
             let enabled = snapshot.history == "enabled"
-            let title = enabled ? L("Metti in pausa l’archivio","Pause recording") : L("Attiva l’archivio","Enable recording")
+            let title = enabled ? L("Pause recording") : L("Enable recording")
             menu.addItem(item(title,#selector(toggleRecording)))
-            menu.addItem(item(L("Svuota archivio…","Clear archive…"),snapshot.saved > 0 ? #selector(clearHistory) : nil))
+            menu.addItem(item(L("Clear archive…"),snapshot.saved > 0 ? #selector(clearHistory) : nil))
         } else {
-            menu.addItem(item(L("Archivio non disponibile","History unavailable"),nil))
+            menu.addItem(item(L("History unavailable"),nil))
         }
         menu.addItem(.separator())
-        menu.addItem(item(L("Informazioni su Agent Wake","About Agent Wake"),#selector(about)))
+        menu.addItem(item(L("About Agent Wake"),#selector(about)))
         menu.popUp(positioning:nil,at:NSPoint(x:0,y:sender.isFlipped ? sender.bounds.maxY+4 : -4),in:sender)
     }
     @objc private func toggleRecording() {
@@ -333,11 +331,10 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     @objc private func clearHistory() {
         guard let window else { return }
         let alert = NSAlert()
-        alert.messageText = L("Svuotare l’archivio locale?", "Clear local history?")
-        alert.informativeText = L("Le registrazioni di chiusura e riarmo verranno eliminate. Attese e risultati ancora in gestione restano disponibili.",
-            "Saved closures and rearms will be erased. Watches and outstanding results remain available.")
-        alert.addButton(withTitle:L("Annulla","Cancel"))
-        alert.addButton(withTitle:L("Svuota archivio","Clear archive")).hasDestructiveAction = true
+        alert.messageText = L("Clear local history?")
+        alert.informativeText = L("Saved closures and rearms will be erased. Watches and outstanding results remain available.")
+        alert.addButton(withTitle:L("Cancel"))
+        alert.addButton(withTitle:L("Clear archive")).hasDestructiveAction = true
         alert.beginSheetModal(for:window) { [weak self] choice in
             if choice == .alertSecondButtonReturn { self?.change(.archive(.clear)) }
         }
@@ -347,12 +344,11 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
               snapshot?.active.contains(where: { $0.key == watch.key && $0.allowsCheckIn(CalendarText.now) }) == true
         else { refresh(); return }
         let alert = NSAlert()
-        alert.messageText = L("Chiedere una nuova verifica?", "Request a recheck?")
+        alert.messageText = L("Request a recheck?")
         alert.informativeText = watch.route + "  ·  " + watch.shortID + "\n\n" +
-            L("Il segnale può riattivare la sessione indicata. Non concede permessi e non conferma l’esito.",
-              "This signal may resume the selected session. It grants no permission and confirms no outcome.")
-        alert.addButton(withTitle:L("Annulla","Cancel"))
-        alert.addButton(withTitle:L("Chiedi verifica","Request recheck"))
+            L("This signal may resume the selected session. It grants no permission and confirms no outcome.")
+        alert.addButton(withTitle:L("Cancel"))
+        alert.addButton(withTitle:L("Request recheck"))
         alert.beginSheetModal(for:window) { [weak self] choice in
             if choice == .alertSecondButtonReturn { self?.change(.checkIn(watch)) }
         }
@@ -362,12 +358,11 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
               snapshot?.active.contains(where: { $0.key == watch.key && $0.stoppable }) == true
         else { refresh(); return }
         let alert = NSAlert()
-        alert.messageText = L("Fermare questa attesa?", "Stop this watch?")
-        alert.informativeText = watch.route + "  ·  " + watch.shortID + "  ·  " + L("Ciclo","Cycle") + " " + watch.cycle + "\n\n" +
-            L("Si interrompe solo il monitoraggio. Il lavoro in corso continua. Gli esiti già registrati restano disponibili.",
-              "Only monitoring will stop. The underlying task keeps running. Any result already recorded stays available.")
-        alert.addButton(withTitle:L("Annulla","Cancel"))
-        alert.addButton(withTitle:L("Ferma attesa","Stop watch")).hasDestructiveAction = true
+        alert.messageText = L("Stop this watch?")
+        alert.informativeText = watch.route + "  ·  " + watch.shortID + "  ·  " + L("Cycle") + " " + watch.cycle + "\n\n" +
+            L("Only monitoring will stop. The underlying task keeps running. Any result already recorded stays available.")
+        alert.addButton(withTitle:L("Cancel"))
+        alert.addButton(withTitle:L("Stop watch")).hasDestructiveAction = true
         alert.beginSheetModal(for:window) { [weak self] choice in
             if choice == .alertSecondButtonReturn { self?.change(.stop(watch)) }
         }
@@ -379,13 +374,12 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             self?.changing = false
             guard !ok, let window = self?.window else { return }
             let alert = NSAlert()
-            alert.messageText = L("Modifica non confermata","Change unconfirmed")
+            alert.messageText = L("Change unconfirmed")
             switch option {
             case .archive:
-                alert.informativeText = L("Verifica l’archivio locale prima di riprovare.", "Check local history before retrying.")
+                alert.informativeText = L("Check local history before retrying.")
             case .stop, .checkIn:
-                alert.informativeText = L("L’attesa potrebbe essere cambiata. Aggiorna e controlla il risultato.",
-                                          "The watch may have changed. Refresh and check the result.")
+                alert.informativeText = L("The watch may have changed. Refresh and check the result.")
             }
             alert.beginSheetModal(for:window)
         }
@@ -400,28 +394,28 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             return group
         }
         let app = group("Agent Wake")
-        app.addItem(item(L("Informazioni su Agent Wake","About Agent Wake"),#selector(about)))
+        app.addItem(item(L("About Agent Wake"),#selector(about)))
         app.addItem(.separator())
-        app.addItem(withTitle:L("Nascondi Agent Wake","Hide Agent Wake"),action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        app.addItem(withTitle:L("Hide Agent Wake"),action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         app.addItem(quitItem)
-        let files = group(L("File","File"))
-        files.addItem(item(L("Attendi un file…","Wait for a file…"),#selector(chooseFolder),"n"))
-        let edit = group(L("Modifica","Edit"))
-        for (name,selector,key) in [(L("Taglia","Cut"),#selector(NSText.cut(_:)),"x"),
-            (L("Copia","Copy"),#selector(NSText.copy(_:)),"c"),
-            (L("Incolla","Paste"),#selector(NSText.paste(_:)),"v"),
-            (L("Seleziona tutto","Select All"),#selector(NSText.selectAll(_:)),"a")] {
+        let files = group(L("File"))
+        files.addItem(item(L("Wait for a file…"),#selector(chooseFolder),"n"))
+        let edit = group(L("Edit"))
+        for (name,selector,key) in [(L("Cut"),#selector(NSText.cut(_:)),"x"),
+            (L("Copy"),#selector(NSText.copy(_:)),"c"),
+            (L("Paste"),#selector(NSText.paste(_:)),"v"),
+            (L("Select All"),#selector(NSText.selectAll(_:)),"a")] {
             edit.addItem(withTitle:name,action:selector,keyEquivalent:key)
         }
         edit.addItem(.separator())
-        edit.addItem(item(L("Cerca","Find"),#selector(find),"f"))
-        let view = group(L("Vista","View"))
+        edit.addItem(item(L("Find"),#selector(find),"f"))
+        let view = group(L("View"))
         for page in Page.allCases { view.addItem(pageItem(page,shortcut:true)) }
         view.addItem(.separator())
-        view.addItem(item(L("Aggiorna","Refresh"),#selector(refresh),"r"))
-        let windowMenu = group(L("Finestra","Window"))
-        windowMenu.addItem(withTitle:L("Contrai","Minimize"),action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
-        windowMenu.addItem(withTitle:L("Chiudi","Close"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        view.addItem(item(L("Refresh"),#selector(refresh),"r"))
+        let windowMenu = group(L("Window"))
+        windowMenu.addItem(withTitle:L("Minimize"),action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
+        windowMenu.addItem(withTitle:L("Close"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         NSApp.windowsMenu = windowMenu
         return root
     }

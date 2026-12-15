@@ -33,6 +33,8 @@ Per Codex, Gemini CLI, GitHub Copilot CLI, Grok Build e OpenCode usa `sh packagi
 
 ### Dashboard facoltativa
 
+La finestra, i menu e le conferme seguono la lingua di macOS. Puoi scegliere [una delle 11 localizzazioni](../docs/dashboard.md#choose-a-language) solo per Agent Wake in **Impostazioni di Sistema → Generali → Lingua e Zona → Applicazioni**. Se stai aspettando un file dalla finestra, attendi che arrivi prima di riaprire l’app. Le attese salvate continuano. I comandi e i campi JSON restano invariati.
+
 Dopo aver installato la CLI della stessa revisione, su macOS 14 o successivo esegui questi comandi.
 
 ```sh

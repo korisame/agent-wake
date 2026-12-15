@@ -38,10 +38,33 @@ run | grep -q '"history":"enabled"'
 test "$(stat -f '%Lp' "$state/dashboard-history.json")" = 600
 
 xcrun swiftc -parse-as-library -swift-version 5 -warnings-as-errors \
-  -target "$(uname -m)-apple-macos14.0" dashboard/Model.swift dashboard/Monitor.swift \
+  -target "$(uname -m)-apple-macos14.0" dashboard/Localization.swift dashboard/Model.swift dashboard/Monitor.swift \
   dashboard/Style.swift dashboard/List.swift dashboard/Folder.swift dashboard/Dashboard.swift \
   tests/DashboardTests.swift -o "$temp/Agent Wake tests"
-AW_TEST_HOME="$home" "$temp/Agent Wake tests"
+AW_TEST_HOME="$home" AW_TEST_BUNDLE="$app" "$temp/Agent Wake tests"
+
+# Modified, writable or linked language tables must never be silently removed.
+table="$app/Contents/Resources/it.lproj/Localizable.strings"
+# Some macOS versions forbid creating a hard link from a signed app.
+# Prepare both links outside it, then swap in the test copy.
+mv "$table" "$temp/original.strings"
+cat "$temp/original.strings" > "$temp/copy.strings"
+ln "$temp/copy.strings" "$temp/second-link"
+mv "$temp/copy.strings" "$table"
+deny setup uninstall
+rm "$temp/second-link"
+chmod 622 "$table"
+deny setup uninstall
+rm "$table"
+ln -s "$temp/original.strings" "$table"
+deny setup uninstall
+test -L "$table"
+rm "$table"
+echo 'Retain' > "$table"
+deny setup install
+test "$(cat "$table")" = Retain
+mv "$temp/original.strings" "$table"
+codesign --verify --strict "$app"
 
 run --history pause >/dev/null
 setup install

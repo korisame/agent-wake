@@ -58,6 +58,57 @@ enum DashboardTests {
         return try Snapshot.decode(JSONSerialization.data(withJSONObject:root))
     }
 
+    // Compare the installed binary tables with the actual English literals.
+    // Missing strings must fail the build before the fallback can hide them.
+    private static func languages(_ path: String) throws {
+        guard let app = Bundle(path:path), let resources = app.resourceURL else {
+            fatalError("missing dashboard resources")
+        }
+        let expected = Set(["en", "it", "es", "fr", "de", "pt-BR", "tr", "ja", "zh-Hans", "zh-Hant", "ko"])
+        require(Set(app.localizations) == expected, "unexpected dashboard languages")
+        require(app.developmentLocalization == "en", "English fallback")
+        let source = URL(fileURLWithPath:"dashboard", isDirectory:true)
+        let files = try FileManager.default.contentsOfDirectory(at:source,includingPropertiesForKeys:nil)
+        let declared = files.filter { $0.pathExtension == "strings" }.map { $0.deletingPathExtension().lastPathComponent }
+        require(Set(declared) == expected, "language table missing from package or test")
+        let literal = try NSRegularExpression(pattern:#"\bL\("([^"]+)""#)
+        var keys = Set<String>()
+        for url in files where url.pathExtension == "swift" {
+            let text = try String(contentsOf:url,encoding:.utf8) as NSString
+            for match in literal.matches(in:text as String,range:NSRange(location:0,length:text.length)) {
+                keys.insert(text.substring(with:match.range(at:1)))
+            }
+        }
+        require(keys.contains("Active watches") && keys.contains("Stop watch"), "dashboard keys missing")
+        let token = try NSRegularExpression(pattern:#"\{[0-9]+\}|[{}]|⌘[A-Z]|agent-wake doctor|Agent Wake Mail Reader"#)
+        func placeholders(_ text: String) -> [String] {
+            let input = text as NSString
+            return token.matches(in:text,range:NSRange(location:0,length:input.length))
+                .map { input.substring(with:$0.range) }.sorted()
+        }
+        for tag in expected {
+            let table = resources.appendingPathComponent(tag + ".lproj/Localizable.strings")
+            let data = try Data(contentsOf:table)
+            guard let strings = try PropertyListSerialization.propertyList(from:data,format:nil) as? [String:String] else {
+                fatalError("invalid dashboard table \(tag)")
+            }
+            let raw = try String(contentsOf:source.appendingPathComponent(tag+".strings"),encoding:.utf8)
+            let lines = raw.split(separator:"\n").filter { $0.hasPrefix("\"") }
+            require(lines.count == strings.count,"duplicate key in \(tag)")
+            require(Set(strings.keys) == keys, "missing or stale keys in \(tag): \(keys.symmetricDifference(strings.keys))")
+            for (key, value) in strings {
+                require(!value.isEmpty && value == value.trimmingCharacters(in:.whitespacesAndNewlines), "blank \(tag) \(key)")
+                require(placeholders(key) == placeholders(value), "translation lost an argument in \(tag) \(key)")
+                if tag == "en" { require(value == key, "inconsistent English fallback") }
+            }
+            require(strings["Start watch"] != strings["Stop watch"], "ambiguous action in \(tag)")
+            require(strings["Listening"] != strings["Queued"], "ambiguous status in \(tag)")
+        }
+        require(DashboardText.fill("{1} · {0}", ["50%", "{0}"]) == "{0} · 50%", "literal and reordered arguments")
+        require(DashboardText.fill("", []) == "", "empty display")
+        print("Verified \(keys.count) strings in \(expected.count) dashboard localizations")
+    }
+
     private static func model() throws {
         for saved in [false,true] {
             let normal = DashboardLaunch(arguments:["Agent Wake"],savedIcon:saved)
@@ -334,7 +385,7 @@ enum DashboardTests {
                              listener:false,listenerPid:nil,active:[],recent:[])
         board.apply(empty,failed:false,names:false,menu:false,updated:CalendarText.now)
         try bitmap(board,"welcome",dir)
-        let startFile = board.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.title == L("Attendi un file…","Wait for a file…") }
+        let startFile = board.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.title == L("Wait for a file…") }
         var fileRequested = false
         board.onNewFile = { fileRequested = true }
         startFile?.performClick(nil)
@@ -346,7 +397,7 @@ enum DashboardTests {
             require(board.subviews.compactMap { $0 as? NSImageView }.contains { !$0.isHidden && $0.image != nil },
                     "empty state must display a file status symbol")
             require(!board.subviews.compactMap { $0 as? NSTextField }.contains {
-                !$0.isHidden && $0.stringValue == L("Nessuna attesa attiva","No active watches")
+                !$0.isHidden && $0.stringValue == L("No active watches")
             },"stale empty state")
             try bitmap(board,filename,dir)
         }
@@ -361,6 +412,7 @@ enum DashboardTests {
     static func main() throws {
         try model()
         let env = ProcessInfo.processInfo.environment
+        if let path = env["AW_TEST_BUNDLE"] { try languages(path) }
         if let path = env["AW_TEST_HOME"] {
             let home = URL(fileURLWithPath:path, isDirectory:true)
             require(FileManager.default.fileExists(atPath:home.appendingPathComponent(".dashboard-fixture").path),

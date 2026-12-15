@@ -17,6 +17,14 @@ The installer builds the app using the local Swift compiler and signs it locally
 
 Installing the app enables a bounded local archive on the first install. An existing pause is respected. No login item, network endpoint, model connection or message permission is added.
 
+## Choose a language
+
+Agent Wake follows your preferred languages on macOS and falls back to English. For a different language in this app alone, go to **System Settings → General → Language & Region → Applications**. Add Agent Wake or select its existing entry, choose a language and reopen the app. [Apple’s language settings guide](https://support.apple.com/guide/mac-help/change-the-system-language-mh26684/mac) covers the system controls.
+
+The window, menu bar, search prompts, file controls, confirmation dialogs and accessibility labels use the same language. Available choices are English, Italiano, Español, Français, Deutsch, Português (Brasil), Türkçe, 日本語, 한국어, 简体中文 and 繁體中文. Agent Wake bundles the translations for offline use. Your labels, IDs, command names and JSON fields stay unchanged.
+
+If you have a temporary file watch running, let it finish before quitting. Saved watches continue during a language change.
+
 ## Read the window
 
 | Section | What it shows |

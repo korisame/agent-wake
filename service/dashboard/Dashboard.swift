@@ -40,19 +40,19 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
     private(set) var visible: [Watch] = []
 
     private lazy var brand = label("Agent Wake", size:16,weight:.bold)
-    private lazy var sourceTitle = label(L("FONTI","SOURCES"),size:10.5,weight:.semibold,color:Ink.muted)
-    private lazy var switchLabel = label(L("Barra dei menu","Menu bar icon"),size:13,weight:.medium)
+    private lazy var sourceTitle = label(L("SOURCES"),size:10.5,weight:.semibold,color:Ink.muted)
+    private lazy var switchLabel = label(L("Menu bar icon"),size:13,weight:.medium)
     private lazy var service = label("",size:12,color:Ink.secondary)
     private lazy var title = label("",size:26,weight:.bold)
     private lazy var info = label("", size:13, color:Ink.secondary)
     private lazy var emptyTitle = label("",size:17,weight:.semibold,alignment:.center)
     private lazy var emptyNote = label("",size:13,color:Ink.secondary,alignment:.center)
     private let emptyIcon = NSImageView()
-    private lazy var firstFile = NSButton(title:L("Attendi un file…","Wait for a file…"),target:self,action:#selector(addFile))
+    private lazy var firstFile = NSButton(title:L("Wait for a file…"),target:self,action:#selector(addFile))
     private lazy var privacy = ToolButton("eye","",target:self,action:#selector(togglePrivacy))
-    private lazy var newFile = ToolButton("folder.badge.plus", L("Attendi un file (⌘N)","Wait for a file (⌘N)"),target:self,action:#selector(addFile))
-    private lazy var refresh = ToolButton("arrow.clockwise",L("Aggiorna (⌘R)","Refresh (⌘R)"),target:self,action:#selector(reload))
-    private lazy var settings = ToolButton("ellipsis.circle", L("Opzioni","Options"),target:self,action:#selector(openOptions))
+    private lazy var newFile = ToolButton("folder.badge.plus", L("Wait for a file (⌘N)"),target:self,action:#selector(addFile))
+    private lazy var refresh = ToolButton("arrow.clockwise",L("Refresh (⌘R)"),target:self,action:#selector(reload))
+    private lazy var settings = ToolButton("ellipsis.circle", L("Options"),target:self,action:#selector(openOptions))
 
     init(icon: NSImage?) {
         self.icon = icon
@@ -93,7 +93,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         }
         scroll.documentView = table
         search.delegate = self
-        search.placeholderString = L("Cerca un’attesa", "Search watches")
+        search.placeholderString = L("Search watches")
         search.sendsSearchStringImmediately = true
         search.sendsWholeSearchString = false
         search.maximumRecents = 0
@@ -102,7 +102,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         menuBar.target = self
         menuBar.action = #selector(changeMenuBar)
         menuBar.setAccessibilityLabel(switchLabel.stringValue)
-        menuBar.toolTip = L("Mantieni l’icona dopo la chiusura della finestra", "Keep the icon when you close the window")
+        menuBar.toolTip = L("Keep the icon when you close the window")
         detail.behavior = .transient
         detail.animates = false
         fileBanner.isHidden = true
@@ -188,7 +188,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         lastUpdate = updated
         menuBar.state = menu ? .on : .off
         privacy.configure(names ? "eye" : "eye.slash",
-            names ? L("Nascondi i nomi","Hide names") : L("Mostra i nomi","Show names"))
+            names ? L("Hide names") : L("Show names"))
         update()
     }
 
@@ -240,7 +240,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
             button.marked = button.tag == page.rawValue
             button.count = counts[button.tag]
         }
-        title.stringValue = page == .active ? L("Attese attive","Active watches") : page.title
+        title.stringValue = page == .active ? L("Active watches") : page.title
         heading.page = page
         table.setAccessibilityLabel(title.stringValue)
         let rows = state?.watches(page,now:now) ?? []
@@ -252,7 +252,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
             for button in sourceButtons { button.removeFromSuperview() }
             sources = options
             sourceButtons = sources.enumerated().map { idx, source in
-                let button = NavigationButton(source?.label ?? L("Tutte le fonti","All sources"),
+                let button = NavigationButton(source?.label ?? L("All sources"),
                     symbol:source?.symbol ?? "square.grid.2x2",target:self,action:#selector(changeSource))
                 button.tag = idx
                 filters.addSubview(button)
@@ -283,62 +283,62 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
     private func setSummary(rows: [Watch]) {
         info.textColor = Ink.secondary
         serviceTone = .gray
-        service.stringValue = L("Connessione…","Connecting…")
+        service.stringValue = L("Connecting…")
         info.stringValue = ""
         defer { info.toolTip = info.stringValue }
         if failed {
             serviceTone = .orange
-            service.stringValue = L("Stato non verificato","State unavailable")
+            service.stringValue = L("State unavailable")
             info.textColor = Ink.tone(.orange)
             if let lastUpdate {
-                info.stringValue = L("Dati non aggiornati. Ultima lettura ", "Stale data. Last checked ") + CalendarText.format(lastUpdate,full:true)
+                info.stringValue = L("Stale data. Last checked {0}", CalendarText.format(lastUpdate, full: true))
             } else {
-                info.stringValue = L("Verifica l’installazione della CLI e riprova.", "Check the CLI installation and try again.")
+                info.stringValue = L("Check the CLI installation and try again.")
             }
             return
         }
         guard let state else { return }
         if state.listener {
             serviceTone = .green
-            service.stringValue = L("Servizio attivo","Service running")
+            service.stringValue = L("Service running")
         } else if state.active.isEmpty && temporary?.phase == .listening {
             serviceTone = .green
-            service.stringValue = L("Attesa locale","Local watch")
+            service.stringValue = L("Local watch")
         } else if state.active.isEmpty {
-            service.stringValue = L("Servizio a riposo","Service idle")
+            service.stringValue = L("Service idle")
         } else {
             serviceTone = .orange
-            service.stringValue = L("Servizio da verificare","Check service")
+            service.stringValue = L("Check service")
         }
         if state.quarantined > 0 {
             info.textColor = Ink.tone(.orange)
-            info.stringValue = L("Elementi isolati", "Quarantined items") + " · \(state.quarantined)    " +
-                L("Verifica con agent-wake doctor.", "Check with agent-wake doctor.")
+            info.stringValue = L("Quarantined items") + " · \(state.quarantined)    " +
+                L("Check with agent-wake doctor.")
         } else if state.history == "unavailable" {
             info.textColor = Ink.tone(.orange)
-            info.stringValue = L("Archivio locale non disponibile. Le attese restano indipendenti.", "History unavailable. Watches operate independently.")
+            info.stringValue = L("History unavailable. Watches operate independently.")
         } else if visible.count != rows.count || !search.stringValue.isEmpty || filter != nil {
             let extra = page == .active ? fileCount : 0
             let shown = visible.count + (search.stringValue.isEmpty && (filter == nil || filter == .files) ? extra : 0)
-            info.stringValue = L("\(shown) di \(rows.count+extra) attese", "\(shown) of \(rows.count+extra) watches")
+            info.stringValue = L("{0} of {1} watches", shown, rows.count + extra)
         } else {
             switch page {
             case .active:
                 let listening = rows.filter { $0.phase == "armed" && !$0.needsReview(now) }.count
                     + (temporary?.phase == .listening ? 1 : 0)
                 let timed = rows.filter { $0.until != nil }.count + (temporary?.until == nil ? 0 : 1)
-                var parts = [L("\(listening) in ascolto", "\(listening) listening"), L("\(timed) con scadenza", "\(timed) with a deadline")]
+                var parts = [L("{0} listening", listening), L("{0} with a deadline", timed)]
                 let skipped = rows.reduce(UInt64(0)) { $0 + min($1.skipped, UInt64.max - $0) }
-                if skipped == 1 { parts.append(L("1 evento filtrato", "1 filtered event")) }
-                if skipped > 1 { parts.append(L("\(skipped) eventi filtrati", "\(skipped) filtered events")) }
+                if skipped == 1 { parts.append(L("1 filtered event")) }
+                if skipped > 1 { parts.append(L("{0} filtered events", skipped)) }
                 info.stringValue = parts.joined(separator:"    ·    ")
             case .attention:
-                info.stringValue = L("Attese e risultati che richiedono una verifica.", "Watches and results that may need attention.")
+                info.stringValue = L("Watches and results that may need attention.")
             case .history:
-                let saved = L("\(state.saved) di \(state.capacity) registrazioni", "\(state.saved) of \(state.capacity) records")
-                let setting = state.history == "enabled" ? L("Archivio attivo","Recording") :
-                    state.history == "paused" ? L("Archivio in pausa","Recording paused") : L("Archivio disattivato","Recording off")
-                let other = L("Risultati locali", "Local results") + " · \(state.recent.count-state.saved)"
+                let saved = L("{0} of {1} records", state.saved, state.capacity)
+                let setting = state.history == "enabled" ? L("Recording") :
+                    state.history == "paused" ? L("Recording paused") : L("Recording off")
+                let other = L("Local results") + " · \(state.recent.count-state.saved)"
                 info.stringValue = [setting,saved,other].joined(separator:"   ·   ")
             }
         }
@@ -352,39 +352,39 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         guard visible.isEmpty else { return }
         let message: (String,String,String)
         if failed {
-            message = ("exclamationmark.circle", L("Lettura non riuscita","Unable to read status"), L("Usa ⌘R per riprovare.", "Press ⌘R to try again."))
+            message = ("exclamationmark.circle", L("Unable to read status"), L("Press ⌘R to try again."))
         } else if state == nil {
-            message = ("waveform.path.ecg", L("Lettura in corso…","Loading…"),"")
+            message = ("waveform.path.ecg", L("Loading…"),"")
         } else if !search.stringValue.isEmpty {
-            message = ("magnifyingglass", L("Nessuna corrispondenza","No matches"), L("Prova con un altro nome, fonte o ID.", "Try another name, source or ID."))
+            message = ("magnifyingglass", L("No matches"), L("Try another name, source or ID."))
         } else if page == .history {
-            message = ("clock.arrow.circlepath",L("Nessun evento recente","No recent events"),L("Qui vedrai i risultati e i cicli registrati.", "Results and recorded cycles appear here."))
+            message = ("clock.arrow.circlepath",L("No recent events"),L("Results and recorded cycles appear here."))
         } else if page == .attention {
             if (state?.quarantined ?? 0) > 0 {
-                message = ("exclamationmark.circle",L("Elementi da controllare","Review quarantined items"),"agent-wake doctor")
+                message = ("exclamationmark.circle",L("Review quarantined items"),"agent-wake doctor")
             } else {
-                message = ("checkmark.circle",L("Nessuna attesa da verificare","No watches need review"),L("Qui vedrai le attese che richiedono attenzione.", "Watches that need attention will appear here."))
+                message = ("checkmark.circle",L("No watches need review"),L("Watches that need attention will appear here."))
             }
         } else if let temporary {
             switch temporary.phase {
             case .starting, .stopping:
                 message = ("clock",temporary.label,"")
             case .listening:
-                message = ("arrow.down.doc",L("Ora puoi avviare il download","Start the download or export"),
-                           L("Tieni aperta la dashboard o attiva l’icona nella barra dei menu.","Keep the dashboard open or enable the menu bar icon."))
+                message = ("arrow.down.doc",L("Start the download or export"),
+                           L("Keep the dashboard open or enable the menu bar icon."))
             case .ready:
-                message = ("checkmark.circle",L("Verifica il file","Check the file"),
-                           L("Una pausa nella scrittura può sembrare una conclusione.","A pause between writes can look like a finished download."))
+                message = ("checkmark.circle",L("Check the file"),
+                           L("A pause between writes can look like a finished download."))
             case .timeout:
                 message = ("clock",temporary.label,
-                           L("Non è arrivato un file adatto entro il limite.","No matching file arrived before the time limit."))
+                           L("No matching file arrived before the time limit."))
             case .failed:
-                message = ("folder",L("Attesa terminata","Watch ended"),
-                           L("Scegli una piccola cartella locale e verifica l’accesso.","Choose a small local folder and check access."))
+                message = ("folder",L("Watch ended"),
+                           L("Choose a small local folder and check access."))
             }
         } else {
             firstFile.isHidden = false
-            message = ("waveform.path.ecg", L("Nessuna attesa attiva","No active watches"), L("Prova con il tuo prossimo download o con un’esportazione.", "Try watching your next download or export."))
+            message = ("waveform.path.ecg", L("No active watches"), L("Try watching your next download or export."))
         }
         emptyIcon.image = Ink.symbol(message.0,size:32,color:Ink.accent)
         emptyIcon.imageScaling = .scaleProportionallyUpOrDown
