@@ -47,20 +47,28 @@ on run args
   tell application "Safari"
     repeat 40 times
       try
-        if (id of every window) does not contain wid then return "closed"
-        set w to (first window whose id is wid)
-        if (count of tabs of w) is not 1 then return "changed"
-        if closing and reserved is wid and (URL of tab 1 of w) is "about:blank" then return "closed"
-        if not closing then
-          considering case
-            if (URL of tab 1 of w) is not href then return "changed"
-          end considering
-          if reserved is wid then
-            set URL of tab 1 of w to "about:blank"
-          else
-            close w
+        set present to get id of every window
+        if wid is not in present then return "closed"
+        set w to first window whose id is wid
+        set tabCount to count of tabs of w
+        if closing and reserved is not wid and tabCount is 0 then
+          -- Safari may retain a hidden, documentless shell after closing the
+          -- exact test document. Never close that shell or any replacement.
+          if (visible of w) is false and not (exists document of w) then return "closed"
+        else
+          if tabCount is not 1 then return "changed"
+          if closing and reserved is wid and (URL of tab 1 of w) is "about:blank" then return "closed"
+          if not closing then
+            considering case
+              if (URL of tab 1 of w) is not href then return "changed"
+            end considering
+            if reserved is wid then
+              set URL of tab 1 of w to "about:blank"
+            else
+              close w
+            end if
+            set closing to true
           end if
-          set closing to true
         end if
       end try
       delay 0.08
