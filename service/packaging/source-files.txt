@@ -73,6 +73,7 @@ service/src/journal.rs
 service/src/lib.rs
 service/src/listen.rs
 service/src/listener.rs
+service/src/log_line.rs
 service/src/mail.rs
 service/src/mail_reader.rs
 service/src/mail_reader_tests.rs
@@ -120,6 +121,7 @@ service/tests/install.sh
 service/tests/launchd.sh
 service/tests/lifecycle.rs
 service/tests/listen.rs
+service/tests/log_line.rs
 service/tests/mail.rs
 service/tests/mcp.rs
 service/tests/reboot.sh

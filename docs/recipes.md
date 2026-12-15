@@ -195,6 +195,33 @@ Read the JSON path as untrusted data. Check the file's identity, format and cont
 - Use a folder with at most 4096 entries, 256 matching files and 64 pending candidates. Exceeding a limit or replacing the folder raises a reader error. Narrow the filter or choose a dedicated folder. A protected location may need an authorized host again after login.
 - A saved watch includes the directory and selector. Its cursor contains fingerprints of file identities. The actual matching filename is returned only by `arrival-path` or foreground `--include-path`. Neither is sent to the agent automatically.
 
+## When a program stays open
+
+A server can start long before it accepts a request. An importer can finish one batch and keep waiting for another. Use `log-line` if the program already writes a reliable, public marker to a dedicated append-only log that you control. Prefer a [native health check](https://docs.docker.com/compose/how-tos/startup-order/) when the producer supports it. A [background build](https://code.visualstudio.com/docs/debugtest/tasks) can also report readiness while it keeps running.
+
+In one terminal, create an empty file and print its path. Use the installed CLI.
+
+```sh
+log=$(mktemp)
+printf '%s\n' "$log"
+agent-wake listen --ready --timeout 120 log-line "$log" --text 'Import ready'
+```
+
+After `listening`, set `log` to that printed path in a second terminal. These two appends simulate a writer flushing only part of a record.
+
+```sh
+printf 'Starting\nImport rea' >> "$log"
+# The partial line cannot wake the consumer.
+printf 'dy\n' >> "$log"
+```
+
+Expect one `matched` result in the first terminal. Remove only the test file you just created. For a real task, check the server, batch identifier or output independently. A match alone cannot establish success.
+
+- `--match exact` compares the entire line. Use `--match prefix` for a changing tail such as a port number or `--match suffix` for a timestamped line. Comparisons are literal and case-sensitive. The marker must be 1–512 UTF-8 bytes of public text without control characters. Never supply secrets.
+- The log must exist before registration. Choose a regular file owned by you with one link and no group or other write access. Keep appending to this file. Older lines, the line already in progress when armed, and records over 64 KiB are ignored. A new line needs LF or CRLF.
+- A saved watch can use `agent-wake watch --target wait --until "$deadline" --stop-after 2 log-line "$log" --text 'Batch ready'`. With [rearm](#stopping-at-the-goal), each matching line advances one generation, including two lines from one write. Never repeat registration to advance the cursor.
+- A read error, detected replacement, truncation, discontinuity or backlog above 8 MiB stops the read. Inspect the log and register again after reconciling the gap. Avoid rotating, shared, synced or untrusted logs. The [continuity check](../SECURITY.md#append-only-logs) cannot detect every in-place rewrite.
+
 ## A process you did not start
 
 ```sh

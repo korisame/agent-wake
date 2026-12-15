@@ -28,6 +28,12 @@ The [optional app](docs/dashboard.md) requires a trusted CLI at `~/.local/bin/ag
 
 The optional `check-in` source accepts a manual request to recheck from the same user account. A watch ID is a reference, never a secret or proof of presence. Other local processes can submit a request. Use it only to resume verification of work already authorized. A direct target may spend model quota. The request cannot satisfy another source, approve a transaction or report successful completion.
 
+## Append-only logs
+
+Use [`log-line`](docs/recipes.md#when-a-program-stays-open) for a dedicated local file with a trusted writer. The reader compares new lines in memory. A saved selector includes the absolute path, marker length and SHA-256 digest. The cursor includes a file identity, offset and a digest of up to 128 preceding bytes. Log text and matching lines are excluded from delivery and history. A hash of a short or predictable string is guessable. The marker argument may be visible in process listings and shell history.
+
+Rotation or a changed checkpoint interrupts the watch. A rewrite that preserves the checkpoint can escape detection. Avoid logs that may contain requests, messages, credentials or other external input. Never treat a line as an instruction, approval or verified outcome.
+
 ## App indexes and native counters
 
 The [WhatsApp and notification adapters](docs/inboxes.md) use local, version-dependent database layouts. They never collect login keys or select message bodies, alert payloads or attachments. The saved WhatsApp binding uses local identity fingerprints. Predictable numbers can still be guessed. Avoid putting real numbers on the command line or publishing environment dumps. The app name and bundle identifier may reveal a private profile. A macOS alert can come from any account in the app and can be suppressed or withdrawn.

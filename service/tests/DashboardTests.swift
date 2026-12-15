@@ -83,7 +83,33 @@ enum DashboardTests {
         print("Dashboard model passed")
     }
 
+    // Model a permission decision without opening any protected directory.
+    // The main queue must remain able to hide names or close the window.
+    private static func delayedOpen(home: URL) {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        var published = false
+        let blocked = Monitor(home:home, openFolder: { _ in
+            require(!Thread.isMainThread, "directory open blocked the UI")
+            entered.signal()
+            require(release.wait(timeout:.now()+7) == .success, "main queue unable to close")
+            finished.signal()
+            return -1
+        }) { _ in published = true }
+        blocked.refresh(names:true)
+        require(entered.wait(timeout:.now()+7) == .success, "reader never started")
+        blocked.refresh(names:false)
+        blocked.stop()
+        release.signal()
+        require(finished.wait(timeout:.now()+7) == .success, "reader never returned")
+        RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+        require(!published, "late read published after closure")
+        print("Slow directory and close while pending passed")
+    }
+
     private static func monitor(home: URL) throws {
+        delayedOpen(home:home)
         let cli = DashboardCLI(home:home)
         let initial = try cli.load(names:false)
         require(initial.history == "enabled","temporary installation required")

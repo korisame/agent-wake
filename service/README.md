@@ -148,6 +148,7 @@ Per un agente già al lavoro usa `agent-wake mcp-set --mode all --timeout 45 --c
 
 | Fonte | Uso | Limite principale |
 | --- | --- | --- |
+| `log-line` | Attendi un marcatore pubblico in una nuova riga completa di un log locale. Utile se il processo resta aperto. | Usa solo file dedicati a cui si aggiungono righe. Controlla il risultato alla fonte. [Prova e limiti](../docs/recipes.md#when-a-program-stays-open). |
 | `signal` | Registra prima del lavoro. Alla fine il produttore salva l’esito e invoca `emit` con ID e generazione. | Nessun contenuto arbitrario nel segnale. |
 | `file` | Modifica, comparsa, sostituzione atomica o rimozione di un file regolare. | La cartella deve esistere. Preferire un file finale scritto atomicamente. Le modifiche transitorie possono accorparsi. |
 | `artifact` | File regolare nuovo o modificato, non vuoto e stabile per `--quiet-ms` millisecondi, di base 750. `--existing` ammette quello già presente, `--bytes` fissa la dimensione e `--sha256` verifica il contenuto. | Un download interrotto può sembrare stabile. Verifica formato e impronta. |

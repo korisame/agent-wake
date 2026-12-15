@@ -46,6 +46,35 @@ fn with_producer(
 }
 
 #[test]
+fn a_new_log_line_requires_a_complete_record_and_keeps_text_local() -> Result<()> {
+    use std::io::Write;
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let path = h.join("build.log");
+    fs::write(&path, "Compiled ✓\n")?;
+    let result = with_producer(
+        h,
+        &[
+            "log-line",
+            "build.log",
+            "--text",
+            "Compiled ✓",
+            "--match",
+            "suffix",
+        ],
+        |ev| {
+            let mut log = fs::File::options().append(true).open(&path)?;
+            log.write_all("[01] Compiled ✓ (old)\n[02] Compiled ✓".as_bytes())?;
+            ensure!(!ev.wait(Duration::from_millis(120))?);
+            log.write_all(b"\r\n")?;
+            Ok(())
+        },
+    )?;
+    ensure!(result == json!({"state":"matched","source":"log_line"}));
+    Ok(())
+}
+
+#[test]
 fn a_file_producer_can_act_as_soon_as_it_sees_ready() -> Result<()> {
     let d = tempfile::tempdir()?;
     let h = d.path();

@@ -315,6 +315,7 @@ impl Store {
                 j.source,
                 Source::CodexUsage { .. }
                     | Source::Arrival(_)
+                    | Source::LogLine(_)
                     | Source::Turn(_)
                     | Source::Handoff(_)
                     | Source::WebBadge(_)

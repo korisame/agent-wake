@@ -85,6 +85,7 @@ Installing the app enables a local history of up to 100 closures and rearms. Pau
 | What you need | Source | Useful behavior |
 | --- | --- | --- |
 | A build, export or background task ends | [`signal`](docs/recipes.md#the-common-sequence) | Report a shell exit status or a typed outcome after saving the real result. |
+| A server or importer reaches a milestone while it keeps running | [`log-line`](docs/recipes.md#when-a-program-stays-open) | Wait for a new complete line with a known public marker. Check the actual result on wake. |
 | A final path appears or changes | `file`, `artifact` | Detect replacement or wait for a stable, non-empty file with optional size and SHA-256 checks. |
 | An export has a new filename every time | [`arrival`](docs/recipes.md#an-unknown-filename) | Wait for a new, stable file in one folder by extension and optional prefix. |
 | An already running program exits | `process` | Bind to a process instance, including its start time. |

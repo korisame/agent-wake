@@ -57,6 +57,8 @@ pub enum Source {
     MailSet(Box<MailSet>),
     /// Creation, change, replacement or deletion of one path.
     File { path: PathBuf },
+    /// A new, complete line with a public marker in one append-only log.
+    LogLine(crate::log_line::LogLine),
     /// A new, stable file in one folder when the final filename is unknown.
     Arrival(crate::arrival::Arrival),
     /// A new or changed non-empty regular file, after a quiet interval.
@@ -290,6 +292,7 @@ impl Source {
             Self::AppAlert(_) => "app_alert",
             Self::Whatsapp { .. } => "whatsapp",
             Self::File { .. } => "file",
+            Self::LogLine(_) => "log_line",
             Self::Artifact { .. } => "artifact",
             Self::Arrival(_) => "arrival",
             Self::Turn(_) => "turn",
@@ -342,6 +345,7 @@ impl Source {
         match self {
             Self::MailSet(filter) => filter.normalize()?,
             Self::Arrival(rule) => rule.normalize()?,
+            Self::LogLine(rule) => rule.normalize()?,
             Self::AppAlert(alert) => alert.normalize()?,
             Self::Whatsapp { chat_key } => crate::whatsapp::normalize(chat_key)?,
             Self::BeeperRequests { account } => crate::requests::validate(account)?,
@@ -436,6 +440,9 @@ impl Source {
         if let Self::CodexUsage { thread, .. } = self {
             ev.optional(&crate::usage::path(home, thread, &cur.binding)?)?;
         }
+        if let Self::LogLine(rule) = self {
+            ev.optional(&rule.path)?;
+        }
         if let Self::File { path } | Self::Artifact { path, .. } = self {
             ev.optional(path)?;
         }
@@ -451,6 +458,9 @@ impl Source {
         Ok(())
     }
     pub fn snapshot(&self, home: &Path, after: Option<i64>) -> Result<Cursor> {
+        if let Self::LogLine(rule) = self {
+            return rule.snapshot();
+        }
         if let Self::Arrival(rule) = self {
             return rule.snapshot();
         }
@@ -521,6 +531,7 @@ impl Source {
         match self {
             Self::Signal { .. } | Self::CheckIn { .. } | Self::AgyUsage { .. } => Ok(emitted),
             Self::AppAlert(alert) => alert.check(home, cur, since),
+            Self::LogLine(rule) => rule.check(cur),
             Self::Whatsapp { chat_key } => crate::whatsapp::check(home, chat_key, cur, since),
             Self::Turn(turn) => turn.check(home, cur),
             Self::Process { pid } => crate::process::departed(*pid, cur),

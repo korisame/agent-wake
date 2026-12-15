@@ -31,6 +31,8 @@ Se una skill si ferma in attesa di un evento autorizzato, usa la fonte minima ch
 
 Per collegare altre skill personali su richiesta usa `agent-wake skills codex plan`, sostituendo il client con `agy`, `claude` o `hermes` ove serve. Esamina le proposte, usa `apply` per quelle pertinenti e verifica con `check`. Limita la scelta con `--only` usando le chiavi del piano. `remove` rimuove solo i blocchi gestiti integri. L’installazione non avvia monitoraggi.
 
+Se un programma resta aperto e scrive in un log locale dedicato, puoi attendere una nuova riga completa con `agent-wake listen --ready --timeout 300 log-line "$log" --text 'Server ready'`. Usa solo marcatori pubblici e affidabili, senza dati esterni o segreti. Il file deve esistere e ricevere soltanto aggiunte. `--match prefix` accetta una coda variabile, `--match suffix` un orario in testa. Per più cicli usa `watch` con scadenza e `--stop-after`. Verifica il servizio o il risultato effettivo al risveglio. Se il file cambia identità o c'è una lacuna, riconcilia la fonte prima di registrare di nuovo.
+
 ## Attese brevi nel turno corrente
 
 Se il chiamante può restare attivo, `agent-wake listen --timeout 600 artifact "$percorso"` aspetta una volta senza creare una registrazione. `--timeout 0` prova accesso e valore iniziale. `checked` non indica che l’evento sia già arrivato. `--ready` conferma l’ascolto in una riga separata, salvo esito immediato. `matched` termina con codice 0, un timeout con 124. Non raddoppiare un’attesa esistente. Usa `watch` per ripresa dopo chiusura, riavvio, consegna a sessioni, segnali espliciti e `agy-usage`.

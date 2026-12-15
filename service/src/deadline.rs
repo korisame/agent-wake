@@ -56,6 +56,23 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_preserves_piped_input() -> Result<()> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new("/bin/sh")
+            .args(["packaging/timeout.sh", "5", "/bin/cat"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let expected = b"local sample\n\0second record";
+        child.stdin.take().unwrap().write_all(expected)?;
+        let output = child.wait_with_output()?;
+        ensure!(output.status.success() && output.stdout == expected);
+        Ok(())
+    }
+
+    #[test]
     fn watchdog_rejects_substitutes_and_writable_files() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("timeout");

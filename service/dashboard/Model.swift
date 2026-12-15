@@ -114,7 +114,7 @@ struct Watch: Decodable, Equatable {
         case "telegram_alert": return .telegram
         case "instagram_alert": return .instagram
         case "app_alert", "window_badge": return .alerts
-        case "file", "artifact", "arrival": return .files
+        case "file", "artifact", "arrival", "log_line": return .files
         case "process": return .process
         case "handoff", "check_in": return .handoff
         case "web_badge": return .web
@@ -133,6 +133,7 @@ struct Watch: Decodable, Equatable {
         case "agy_usage": return L("Quota Antigravity", "Antigravity usage")
         case "beeper_requests": return L("Richieste Beeper", "Beeper requests")
         case "artifact": return L("File pronto", "File ready")
+        case "log_line": return "Log"
         case "arrival": return L("Nuovo file", "New file")
         case "process": return L("Processo", "Process")
         case "turn": return agent(harness ?? "")

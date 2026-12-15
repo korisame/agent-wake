@@ -142,7 +142,10 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 j.runtime.unfiltered = false;
             }
             j.source.subscribe(&store.home, &j.cursor, &mut ev)?;
-            if matches!(j.source, Source::CodexUsage { .. } | Source::Turn(_)) {
+            if matches!(
+                j.source,
+                Source::CodexUsage { .. } | Source::Turn(_) | Source::LogLine(_)
+            ) {
                 let mut next = progress
                     .take()
                     .filter(|(generation, _)| *generation == j.generation)
@@ -209,6 +212,18 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                         .into(),
                     );
                 }
+            }
+            Err(_) if matches!(j.source, Source::LogLine(_)) => {
+                // Rotations or gaps cannot be repaired by following the new
+                // path. Keep a reviewable result and never deliver a match.
+                j.phase = if until <= now() {
+                    Phase::Expired
+                } else {
+                    Phase::Failed
+                };
+                j.reader = None;
+                j.runtime.birth = None;
+                j.fault = Some("log continuity unavailable, review before a fresh watch".into());
             }
             Err(_) if j.needs_original_page() => {
                 j.phase = if until <= now() {

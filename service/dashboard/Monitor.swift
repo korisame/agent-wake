@@ -99,13 +99,48 @@ struct DashboardCLI {
     }
 }
 
+// Only the serial reader touches this table. On a redirected or protected
+// home, even opening a directory for notifications may wait for macOS.
+private final class DirectorySubscriptions {
+    private var sources: [URL: DispatchSourceFileSystemObject] = [:]
+    private let openFolder: (URL) -> Int32
+
+    init(openFolder: @escaping (URL) -> Int32) { self.openFolder = openFolder }
+
+    func connect(_ paths: [URL], on queue: DispatchQueue, changed: @escaping () -> Void) throws {
+        dispatchPrecondition(condition: .onQueue(queue))
+        for path in paths where sources[path] == nil {
+            let fd = openFolder(path)
+            guard fd >= 0 else { throw DashboardError.failed }
+            let invalid: DispatchSource.FileSystemEvent = [.delete, .rename, .revoke]
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+                eventMask: invalid.union([.write, .attrib]), queue: queue)
+            source.setCancelHandler { close(fd) }
+            source.setEventHandler { [weak self] in
+                guard let self, let current = self.sources[path], current.handle == fd else { return }
+                if !current.data.intersection(invalid).isEmpty {
+                    self.sources.removeValue(forKey: path)?.cancel()
+                }
+                changed()
+            }
+            sources[path] = source
+            source.resume()
+        }
+    }
+
+    func cancel() {
+        for source in sources.values { source.cancel() }
+        sources.removeAll()
+    }
+}
+
 // This object lives on the main queue. A burst produces one read, plus one
 // trailing read if the store changed during that read. No periodic timers.
 final class Monitor {
     private let cli: DashboardCLI
     private let worker = DispatchQueue(label: "local.agent-wake.dashboard.read", qos: .userInitiated)
     private let publish: (Result<Snapshot, Error>) -> Void
-    private var observations: [URL: DispatchSourceFileSystemObject] = [:]
+    private let subscriptions: DirectorySubscriptions
     private var listener: DispatchSourceProcess?
     private var listenerPID: Int32?
     private var scheduled: DispatchWorkItem?
@@ -115,43 +150,25 @@ final class Monitor {
     private var names = false
     private var privacyEpoch = 0
 
-    init(home: URL, publish: @escaping (Result<Snapshot, Error>) -> Void) {
+    init(home: URL, openFolder: @escaping (URL) -> Int32 = {
+        open($0.path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    }, publish: @escaping (Result<Snapshot, Error>) -> Void) {
         cli = DashboardCLI(home: home)
+        subscriptions = DirectorySubscriptions(openFolder: openFolder)
         self.publish = publish
     }
 
     func stop() {
+        guard !stopped else { return }
         stopped = true
         scheduled?.cancel()
         scheduled = nil
-        for source in observations.values { source.cancel() }
-        observations.removeAll()
+        worker.async { [subscriptions] in subscriptions.cancel() }
         listener?.cancel()
         listener = nil
     }
 
     deinit { stop() }
-
-    private func observeDirectories() {
-        guard let paths = try? cli.directories() else { return }
-        for path in paths where observations[path] == nil {
-            let fd = open(path.path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            if fd < 0 { continue }
-            let invalid: DispatchSource.FileSystemEvent = [.delete, .rename, .revoke]
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-                eventMask: invalid.union([.write, .attrib]), queue: .main)
-            source.setCancelHandler { close(fd) }
-            source.setEventHandler { [weak self] in
-                guard let self, let current = self.observations[path] else { return }
-                if !current.data.intersection(invalid).isEmpty {
-                    self.observations.removeValue(forKey: path)?.cancel()
-                }
-                self.schedule()
-            }
-            observations[path] = source
-            source.resume()
-        }
-    }
 
     private func observeListener(_ pid: Int32?) {
         guard listenerPID != pid else { return }
@@ -182,9 +199,14 @@ final class Monitor {
         scheduled = nil
         guard !busy else { again = true; return }
         busy = true
-        observeDirectories()
-        worker.async { [weak self, cli, names = self.names, privacyEpoch] in
-            let result = Result { try cli.load(names: names) }
+        let changed = { [weak self] in
+            DispatchQueue.main.async { [weak self] in self?.schedule() }
+        }
+        worker.async { [weak self, cli, subscriptions, worker, names = self.names, privacyEpoch] in
+            let result = Result {
+                try subscriptions.connect(cli.directories(), on: worker, changed: changed)
+                return try cli.load(names: names)
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.stopped else { return }
                 self.busy = false

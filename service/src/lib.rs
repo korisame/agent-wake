@@ -6,6 +6,7 @@ pub mod events;
 pub mod handoff;
 pub mod ipc;
 mod journal;
+pub mod log_line;
 mod mail;
 pub mod mailset;
 pub mod process;
