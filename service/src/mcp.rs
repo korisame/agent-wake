@@ -1,7 +1,7 @@
 //! Scoped stdio adapter. IDs and deadlines come from the trusted launcher.
 //! The client has no ability to enumerate, create, change or close watches.
 use super::{Events, File, Store, scope::Scope};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -200,6 +200,20 @@ pub(super) enum Client {
     Claude,
     /// JSON, also valid YAML, for a dedicated Hermes profile.
     Hermes,
+    /// Inline TOML for Grok Build's config.toml.
+    Grok,
+    /// Gemini CLI settings.json fragment, scoped to wait_for_event.
+    Gemini,
+    /// JSON for GitHub Copilot CLI --additional-mcp-config.
+    Copilot,
+    /// OpenCode v1 local server (mcp.agent_wake).
+    #[value(name = "opencode-v1")]
+    OpencodeV1,
+    /// OpenCode v2 local server (mcp.servers.agent_wake).
+    #[value(name = "opencode-v2")]
+    OpencodeV2,
+    /// Minimal mcpServers JSON for clients with a command and separate args.
+    Stdio,
 }
 
 fn config(client: Client, scope: &Scope, timeout: Duration) -> Result<String> {
@@ -216,24 +230,55 @@ fn config(client: Client, scope: &Scope, timeout: Duration) -> Result<String> {
     let seconds = timeout.as_secs();
     let outer = seconds + 15;
     let args = scope.args(seconds);
-    let mut entry = json!({"command":path,"args":args});
+    let entry = || json!({"command":path,"args":args});
     let out = match client {
-        Client::Codex => {
+        Client::Codex | Client::Grok => {
             // JSON string escaping is valid TOML here (no control characters).
             return Ok(format!(
                 "mcp_servers.agent_wake={{command={},args={args},tool_timeout_sec={outer}}}",
                 json!(path)
             ));
         }
-        Client::Agy | Client::Claude => {
-            if matches!(client, Client::Agy) {
-                entry["timeoutSeconds"] = json!(outer);
-            }
-            json!({"mcpServers":{"agent_wake":entry}})
-        }
         Client::Hermes => {
+            let mut entry = entry();
             entry["timeout"] = json!(outer);
             json!({"mcp_servers":{"agent_wake":entry}})
+        }
+        Client::OpencodeV1 | Client::OpencodeV2 => {
+            // OpenCode interpolates {env:...} and {file:...} in JSON values.
+            ensure!(
+                !path.contains("{env:") && !path.contains("{file:"),
+                "use an executable path without OpenCode substitutions"
+            );
+            let mut command = args;
+            command
+                .as_array_mut()
+                .context("missing argument list")?
+                .insert(0, json!(path));
+            let millis = outer * 1000;
+            if matches!(client, Client::OpencodeV1) {
+                json!({"mcp":{"agent_wake":{"type":"local","command":command,"timeout":millis}}})
+            } else {
+                json!({"mcp":{"servers":{"agent_wake":{
+                    "type":"local","command":command,"codemode":false,"timeout":{"execution":millis}
+                }}}})
+            }
+        }
+        Client::Agy | Client::Claude | Client::Stdio | Client::Gemini | Client::Copilot => {
+            let mut entry = entry();
+            match client {
+                Client::Agy => entry["timeoutSeconds"] = json!(outer),
+                Client::Gemini => {
+                    entry["includeTools"] = json!([NAME]);
+                    entry["timeout"] = json!(outer * 1000);
+                }
+                Client::Copilot => {
+                    entry["type"] = json!("stdio");
+                    entry["tools"] = json!([NAME]);
+                }
+                _ => {}
+            }
+            json!({"mcpServers":{"agent_wake":entry}})
         }
     };
     Ok(out.to_string())

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use support::{Service, command, run};
 
@@ -129,6 +129,76 @@ impl Client {
         Ok(())
     }
 }
+const CLIENTS: &[&str] = &[
+    "codex",
+    "hermes",
+    "agy",
+    "claude",
+    "grok",
+    "gemini",
+    "copilot",
+    "opencode-v1",
+    "opencode-v2",
+    "stdio",
+];
+
+fn assert_config(client: &str, text: &str, exe: &Path, args: &[&str], outer: u64) -> Result<()> {
+    assert_eq!(text.lines().count(), 1);
+    assert!(!text.contains("private-label"));
+    if matches!(client, "codex" | "grok") {
+        assert_eq!(
+            text.trim(),
+            format!(
+                "mcp_servers.agent_wake={{command={},args={},tool_timeout_sec={outer}}}",
+                json!(exe),
+                json!(args)
+            )
+        );
+        return Ok(());
+    }
+    let value: Value = serde_json::from_str(text)?;
+    let mut entry = json!({"command":exe, "args":args});
+    let expected = match client {
+        "hermes" => {
+            entry["timeout"] = json!(outer);
+            json!({"mcp_servers":{"agent_wake":entry}})
+        }
+        "opencode-v1" | "opencode-v2" => {
+            let command: Vec<_> = std::iter::once(exe.to_str().unwrap())
+                .chain(args.iter().copied())
+                .collect();
+            if client == "opencode-v1" {
+                json!({"mcp":{"agent_wake":{"command":command,"type":"local","timeout":outer*1000}}})
+            } else {
+                json!({"mcp":{"servers":{"agent_wake":{
+                    "command":command,"type":"local","codemode":false,"timeout":{"execution":outer*1000}
+                }}}})
+            }
+        }
+        _ => {
+            match client {
+                "agy" => entry["timeoutSeconds"] = json!(outer),
+                "gemini" => {
+                    entry["timeout"] = json!(outer * 1000);
+                    entry["includeTools"] = json!(["wait_for_event"]);
+                }
+                "copilot" => {
+                    entry["type"] = json!("stdio");
+                    entry["tools"] = json!(["wait_for_event"]);
+                }
+                "claude" | "stdio" => (),
+                _ => panic!("missing configuration test for {client}"),
+            }
+            json!({"mcpServers":{"agent_wake":entry}})
+        }
+    };
+    assert_eq!(
+        value, expected,
+        "wrong scope or client settings for {client}"
+    );
+    Ok(())
+}
+
 #[test]
 fn scoped_settings_are_arguments_only_and_reject_stale_generations() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -152,42 +222,62 @@ fn scoped_settings_are_arguments_only_and_reject_stale_generations() -> Result<(
         )
         .output()
     };
-    for client in ["codex", "hermes", "agy", "claude"] {
+    for &client in CLIENTS {
         let out = settings(client, "1")?;
         ensure!(out.status.success());
         let data = String::from_utf8(out.stdout)?;
-        assert_eq!(data.lines().count(), 1);
-        assert!(!data.contains("private-label") && !data.contains("env="));
-        let args = json!(["mcp", "--id", id, "--generation", "1", "--timeout", "27"]);
-        if client == "codex" {
-            assert_eq!(
-                data.trim(),
-                format!(
-                    "mcp_servers.agent_wake={{command={},args={args},tool_timeout_sec=42}}",
-                    json!(exe)
-                )
-            );
-        } else {
-            let value: Value = serde_json::from_str(&data)?;
-            let entry = &value[if client == "hermes" {
-                "mcp_servers"
-            } else {
-                "mcpServers"
-            }]["agent_wake"];
-            assert_eq!(entry["command"], json!(exe));
-            assert_eq!(entry["args"], args);
-            if client == "hermes" {
-                assert_eq!(entry["timeout"], 42)
-            }
-            if client == "agy" {
-                assert_eq!(entry["timeoutSeconds"], 42)
-            }
-            if client == "claude" {
-                assert_eq!(entry.as_object().unwrap().len(), 2)
-            }
-        }
+        let args = ["mcp", "--id", &id, "--generation", "1", "--timeout", "27"];
+        assert_config(client, &data, &exe, &args, 42)?;
         let stale = settings(client, "2")?;
         assert!(!stale.status.success() && stale.stdout.is_empty());
+    }
+    assert_eq!(run(h, &["show", &id])?["phase"], "armed");
+    Ok(())
+}
+
+#[test]
+fn client_config_keeps_paths_literal_and_rejects_expansion() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let h = temp.path();
+    let (_svc, id) = setup(h)?;
+    let args = [
+        "mcp",
+        "--id",
+        &id,
+        "--generation",
+        "1",
+        "--timeout",
+        "86400",
+    ];
+    let copy = |name: &str| -> Result<_> {
+        let path = h.join(name);
+        std::fs::copy(env!("CARGO_BIN_EXE_agent-wake"), &path)?;
+        Ok(path.canonicalize()?)
+    };
+    let config = |name: &Path, client: &str| {
+        Command::new(name)
+            .current_dir(h)
+            .env_clear()
+            .env("HOME", h)
+            .args(args)
+            .args(["--config", client])
+            .output()
+    };
+    let exe = copy("Agent \"Wake\" + demo")?;
+    let variable = copy("Agent $HOME")?;
+    for &client in CLIENTS {
+        let ok = config(&exe, client)?;
+        ensure!(ok.status.success());
+        assert_config(client, &String::from_utf8(ok.stdout)?, &exe, &args, 86415)?;
+        let no = config(&variable, client)?;
+        ensure!(!no.status.success() && no.stdout.is_empty());
+    }
+    for name in ["{file:settings}", "{env:HOME}"] {
+        let exe = copy(name)?;
+        for client in ["opencode-v1", "opencode-v2"] {
+            let no = config(&exe, client)?;
+            ensure!(!no.status.success() && no.stdout.is_empty());
+        }
     }
     assert_eq!(run(h, &["show", &id])?["phase"], "armed");
     Ok(())
@@ -381,23 +471,12 @@ fn group_configs_pin_order_mode_and_deadline_and_can_launch_the_same_scope() -> 
     let a = format!("{one}@1");
     let b = format!("{}@1", other["id"].as_str().unwrap());
     let args = ["mcp-set", "--mode", "any", "--timeout", "1", &b, &a];
-    for client in ["codex", "hermes", "agy", "claude"] {
+    let exe = Path::new(env!("CARGO_BIN_EXE_agent-wake")).canonicalize()?;
+    for &client in CLIENTS {
         let out = command(h, &args).args(["--config", client]).output()?;
         ensure!(out.status.success());
         let text = String::from_utf8(out.stdout)?;
-        assert_eq!(text.lines().count(), 1);
-        assert!(!text.contains("private-label"));
-        if client == "codex" {
-            assert!(text.contains(&format!("args={},tool_timeout_sec=16", json!(args))));
-        } else {
-            let value: Value = serde_json::from_str(&text)?;
-            let config = &value[if client == "hermes" {
-                "mcp_servers"
-            } else {
-                "mcpServers"
-            }]["agent_wake"];
-            assert_eq!(config["args"], json!(args));
-        }
+        assert_config(client, &text, &exe, &args, 16)?;
     }
     let mut client = Client::with_args(h, &args, true)?;
     client.call(2)?;

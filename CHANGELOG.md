@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generate scoped MCP settings for Gemini CLI, GitHub Copilot CLI, Grok Build and both OpenCode configuration formats. Use `--config stdio` for a minimal `mcpServers` fragment. Single waits and groups use the same selectors.
+
 - Wait for one new download or export from the dashboard with ⌘N. Add optional direct-parent exit detection to `listen` so a temporary wait can stop when its caller exits.
 
 - Let a web counter report one loss of expected title motion. Keep the last confirmed count and flag the gap separately from an increase.

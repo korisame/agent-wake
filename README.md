@@ -138,6 +138,7 @@ For a recurring Mail watch, [review a sender and subject once](docs/quiet.md). W
 | Antigravity CLI | CLI or scoped MCP | `--target agy` uses a two-word trigger and a private receipt file |
 | Hermes | CLI or scoped MCP with your chosen provider | [`--target hermes`](docs/clients.md#direct-hermes-delivery) resumes a compatible, verified local oneshot session with its own profile, provider and model |
 | Claude Code | CLI or scoped MCP | Use an active caller. Direct background dispatch is unavailable |
+| Gemini CLI, GitHub Copilot CLI, Grok Build, OpenCode v1 and v2 | [Scoped MCP in a running turn](docs/clients.md#more-cli-clients) | Restart the caller with the same generation to retrieve a saved result |
 | Shell, service or another MCP client | `--target wait` with `await` or `mcp` | A caller can retrieve a durable result after reconnecting |
 
 For an agent, review [the skill](SKILL.md) and run `sh packaging/skill.sh codex install` from `service/`. Substitute `agy`, `claude` or `hermes` as appropriate. For an already running turn, [generate a client-specific MCP configuration](docs/clients.md#one-tool-for-one-generation). No default client or account is changed.

@@ -8,6 +8,9 @@ A **source** tells Agent Wake what to observe. A **target** determines who recei
 | Antigravity CLI 1.5.30 | Live | Live MCP | Live on two model families. The conversation shows `Agent Wake` |
 | Hermes 0.23.0 | Live | Live MCP | Dedicated local oneshot. One included provider tested live, alternate profile and provider contracts tested offline. The conversation shows `Agent Wake` |
 | Claude Code 2.1.245 | Live local transcript | Live stdio discovery and tool call with a test backend | No direct adapter or inference backend in this project |
+| Gemini CLI 0.73.0 and GitHub Copilot CLI 1.0.126 | No adapter | Local tool calls with a test backend | No direct adapter |
+| Grok Build 1.0.77 | No adapter | Local tool search and call with a test backend | No direct adapter |
+| OpenCode 1.19.6 and 2.5.1 | No adapter | Local tool calls with a test backend in both configuration formats | No direct adapter |
 | Antigravity desktop 2.40.0 | Live, two generations in the same conversation | Depends on the host | No direct adapter |
 | Antigravity IDE | Parser fixture | Depends on the host | No direct adapter |
 
@@ -82,6 +85,36 @@ agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config hermes
 
 The output is a JSON object accepted as YAML. Use its `mcp_servers.agent_wake` entry only in a dedicated local profile. Keep the Mac user's `HOME` so the child can see the same watch. Verify the tool with `hermes mcp test agent_wake` in that profile. Avoid modifying a shared gateway or relaying notifications to external channels. Remove the entry when finished.
 
+### More CLI clients
+
+These clients can wait inside a running turn. They keep their own sign-in, model and tool permissions. Agent Wake only supplies a local tool. Use the Mac login that owns the watch. Keep the configuration private and remove the entry when you finish. A generated command contains the executable path and watch IDs.
+
+For **GitHub Copilot CLI**, use a [session-only configuration](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference).
+
+```sh
+cfg=$(agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config copilot)
+copilot --additional-mcp-config="$cfg"
+```
+
+For the other clients, generate a fragment using the selector below. Merge just the `agent_wake` entry into a private configuration. Do not overwrite an existing file or put the fragment in a shared workspace.
+
+```sh
+client=gemini
+agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config "$client"
+```
+
+| Client | Selector | Where it goes |
+| --- | --- | --- |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `gemini` | `mcpServers.agent_wake` in `settings.json`. Only `wait_for_event` is included. Check [folder trust](https://geminicli.com/docs/cli/trusted-folders/) if the server is disabled. |
+| [Grok Build terminal](https://docs.grok.com/build/features/mcp-servers) | `grok` | A top-level TOML assignment in `config.toml`, before the first table. Keep the existing server table if it already has this name and use a clean profile. Test with `grok mcp doctor agent_wake`. |
+| [OpenCode v1](https://opencode.ai/v1/docs/mcp-servers/) | `opencode-v1` | `mcp.agent_wake` in `opencode.json`. The executable and arguments are one array. |
+| [OpenCode v2](https://opencode.ai/docs/mcp-servers/) | `opencode-v2` | `mcp.servers.agent_wake` in `opencode.json`. This entry exposes the single tool directly and sets its execution timeout. |
+| Another stdio client | `stdio` | Minimal JSON with `mcpServers.agent_wake.command` and `args`. Check that the client supports this schema. |
+
+**Check the result in the agent.** In our tests, Copilot's `mcp get` could print the configuration without starting the server. OpenCode v2's `mcp list --standalone` sometimes reported an empty list on a [cold start](https://github.com/anomalyco/opencode/issues/63053) even when the tool worked in a running turn. Check `opencode --version`, then have the active agent call `wait_for_event` once. A result for the correct generation is the useful test.
+
+The CLI tests used real client processes, fresh local profiles, generated settings and a local test backend that requested the tool. No account or hosted inference was needed for these tests. A normal session can still use the client's own quota. The tests cover the named CLIs. Desktop apps, IDE extensions and other provider configurations need their own checks.
+
 ### Other clients and outcomes
 
 Execute the absolute path to the CLI over [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio), with separate arguments `mcp --id "$id" --generation "$gen" --timeout 45`. The adapter implements the tool-only subset of the 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25 handshake protocols, plus 2026-07-28 discovery. It accepts a single pending tool call per connection. Clients cannot enumerate, change or close watches through this interface.
@@ -97,7 +130,7 @@ agent-wake finish "$id" --generation "$gen"
 
 ## One tool for several generations
 
-Register the individual sources once with `--target wait`. Keep a private mapping from slot numbers to the verified sources. Here `left` and `right` are the returned IDs, `lg` and `rg` are their respective generations, and `client` is one of `codex`, `claude`, `agy` or `hermes`.
+Register the individual sources once with `--target wait`. Keep a private mapping from slot numbers to the verified sources. Here `left` and `right` are the returned IDs, `lg` and `rg` are their respective generations, and `client` is the selector you used for a [single wait](#one-tool-for-one-generation).
 
 ```sh
 agent-wake mcp-set --mode any --timeout 45 --config "$client" "$left@$lg" "$right@$rg"
@@ -107,7 +140,7 @@ Use the generated configuration for that client as above. The tool is still `wai
 
 Read the [group status table](recipes.md#wait-for-several-events) before using the result. A blocked member or a timeout is an MCP error with a structured report. A client timeout, cancellation or disconnect leaves all members intact. Replace the configuration after a rearm. In particular, do not register an extra copy of a direct target for this purpose.
 
-All four CLI clients made live calls to the grouped tool. Codex identified the ready slot. Antigravity waited through an incomplete file. Hermes identified an interrupted producer from a completed group. Claude Code with an isolated test backend verified both modes in the same session. These tests cover the tool interface. No inference backend is included.
+Codex identified the ready slot. Antigravity waited through an incomplete file. Hermes identified an interrupted producer from a completed group. Claude Code with an isolated test backend verified both modes in the same session. Gemini CLI, GitHub Copilot CLI, Grok Build and both OpenCode versions returned the expected two slots in `all` mode, including one completed and one failed producer. These tests cover the tool interface. No inference backend is included.
 
 ## Direct session delivery
 
