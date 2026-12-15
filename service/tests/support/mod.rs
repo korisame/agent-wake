@@ -38,11 +38,14 @@ pub fn start(h: &Path) -> Result<Service> {
 
 /// Simulate launchd reacting to the first atomic registration. No polling.
 pub fn first(h: &Path, args: &[&str]) -> Result<(Service, Value)> {
+    first_command(h, &mut command(h, args))
+}
+pub fn first_command(h: &Path, cmd: &mut Command) -> Result<(Service, Value)> {
     use std::{process::Stdio, time::Duration};
     run(h, &["list"])?;
     let mut ev = agent_wake::events::Events::new()?;
     ev.watch(&h.join("Library/Application Support/Agent Wake/pending"))?;
-    let mut child = command(h, args).stdout(Stdio::piped()).spawn()?;
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
     if !ev.wait(Duration::from_secs(8))? {
         let _ = child.kill();
         let _ = child.wait();

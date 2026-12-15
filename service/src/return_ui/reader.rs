@@ -14,7 +14,7 @@ const MATCH: u8 = b'M';
 
 fn observe(mut signal: UnixStream, rule: Handoff, cursor: Cursor, ttl: Duration) -> Result<()> {
     let deadline = Instant::now() + ttl;
-    let mut scope = Bound::new(rule.pid, &cursor)?;
+    let mut scope = Bound::new(rule.pid, &cursor, rule.codex_iab)?;
     let mut armed = false;
     let mut candidate: Option<(Element, Instant)> = None;
     let mut retries = 0;

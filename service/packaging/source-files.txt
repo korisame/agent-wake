@@ -107,6 +107,7 @@ service/src/recovery.rs
 service/src/requests.rs
 service/src/return_ui/ax.rs
 service/src/return_ui/badge.rs
+service/src/return_ui/iab.rs
 service/src/return_ui/mod.rs
 service/src/return_ui/reader.rs
 service/src/return_ui/window.rs

@@ -113,7 +113,7 @@ For indexed messages, choose `--per-message` for a separate generation per disti
 
 When a task needs a human, ask once. A person signs in, completes a challenge or verifies their address. When a known button, link or heading appears in the original tab, the waiting session can resume without a “done” message. The agent checks the account and the task before continuing.
 
-This optional source uses macOS Accessibility. It needs an identifiable browser tab, an exact origin and a reliable public return control. Its default lifetime is 30 minutes. Read the [manual return guide](docs/handoff.md) for the preflight, client limits, local fallback and a reproducible Safari test.
+This optional source uses macOS Accessibility. It needs an identifiable browser tab, an exact origin and a reliable public return control. Its default lifetime is 30 minutes. For a tab inside Codex Desktop, use [`--codex-iab`](docs/handoff.md#codex-desktop-in-app-browser) in the original conversation. The [manual return guide](docs/handoff.md) covers the preflight, client limits, local fallback and reproducible browser tests.
 
 ## Stop when the job is done
 

@@ -42,7 +42,7 @@ fn field(dict: &CFDictionary, key: &str) -> Option<String> {
     let value = unsafe { CFType::wrap_under_get_rule(*raw) };
     value.downcast::<CFString>().map(|s| s.to_string())
 }
-fn identify(app: &Path) -> Result<(String, bool)> {
+pub(crate) fn identify(app: &Path) -> Result<(String, bool)> {
     ensure!(
         app.extension().is_some_and(|v| v == "app") && app.is_dir(),
         "choose an installed .app"

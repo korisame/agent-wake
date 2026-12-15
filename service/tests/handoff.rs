@@ -128,6 +128,81 @@ fn refuse_ambiguous_or_sensitive_inputs() -> Result<()> {
 }
 
 #[test]
+fn embedded_return_refuses_an_unrelated_codex_session() -> Result<()> {
+    let session = uuid::Uuid::new_v4().to_string();
+    reject(
+        &[
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &session,
+            "handoff",
+            "--codex-iab",
+            "--pid",
+            "2",
+            "--origin",
+            "https://example.org",
+            "--ready",
+            "Open project",
+        ],
+        "original Codex thread",
+    )?;
+    reject(
+        &[
+            "watch",
+            "--target",
+            "agy",
+            "--session",
+            &session,
+            "handoff",
+            "--codex-iab",
+            "--pid",
+            "2",
+            "--origin",
+            "https://example.org",
+            "--ready",
+            "Open project",
+        ],
+        "original Codex turn",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn embedded_return_respects_local_only_mode() -> Result<()> {
+    let h = tempfile::tempdir()?;
+    let session = uuid::Uuid::new_v4().to_string();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agent-wake"))
+            .env_clear()
+            .env("HOME", h.path())
+            .env("CODEX_THREAD_ID", &session)
+            .current_dir(h.path())
+            .args(args)
+            .output()
+    };
+    assert!(run(&["codex-delivery", "local"])?.status.success());
+    let rejected = run(&[
+        "watch",
+        "--target",
+        "codex",
+        "handoff",
+        "--codex-iab",
+        "--pid",
+        "2",
+        "--origin",
+        "https://example.org",
+        "--ready",
+        "Open project",
+    ])?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8(rejected.stderr)?.contains("use --target wait"));
+    assert!(run(&["list", "--all"])?.stdout.is_empty());
+    Ok(())
+}
+
+#[test]
 fn bounded_one_shot_even_without_a_desktop() -> Result<()> {
     for (flag, value, msg) in [
         ("--per-message", "", "one-shot"),

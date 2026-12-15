@@ -162,7 +162,9 @@ Run `agent-wake codex-delivery` to see the Mac's setting. Changing it applies to
 | `agent-wake codex-delivery background` | Temporary fork of the original context | One extra model turn in the original when available |
 | `agent-wake codex-delivery local` | Same temporary fork | Private file and a generic macOS notification, no writer on the original |
 
-The two fork modes require `thread/fork` with `ephemeral` support (tested with Codex CLI 0.177.4). They never queue a skill or resume the original to process a wake, even without Persistent Mode. A fork sees a snapshot. Check for newer instructions before acting and avoid duplicating work. `agent-wake current` in that worker resolves its original watch and generation. The original session remains the destination after rearm. An unsupported fork requires review. A silent result ends processing without a chat row.
+The two fork modes require `thread/fork` with `ephemeral` support (tested with Codex CLI 0.177.4). A fork sees a snapshot. Check for newer instructions before acting and avoid duplicating work. `agent-wake current` in that worker resolves its original watch and generation. The original session remains the destination after rearm. An unsupported fork requires review. A silent result ends processing without a chat row.
+
+The [in-app browser](handoff.md#codex-desktop-in-app-browser) belongs to its original chat. An explicit `handoff --codex-iab` with `--target codex` uses that thread directly in both `direct` and `background` modes. It requires the originating session, waits for an idle writer and never queues a skill. A matching open waiter still takes priority. In `local` mode use `--target wait` with an active caller. Other sources retain their existing delivery mode.
 
 In `background`, Agent Wake checks the queue and waits up to two minutes within the delivery budget for an available writer. The final turn still takes an exclusive writer, so a simultaneous send can conflict during publication. Choose `local` to avoid that window entirely. Both settings use the configured model. Neither changes Codex's handling of messages you send yourself.
 

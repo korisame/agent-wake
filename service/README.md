@@ -112,7 +112,9 @@ Dopo `armed` puoi lasciare il passaggio alla persona. Conserva ID e generazione 
 
 Al ritorno usa `agent-wake handoff-verify "$id" --generation "$gen"` e verifica account e pratica sul sito. Chiudi con `agent-wake finish "$id" --generation "$gen"`. La sola scomparsa del CAPTCHA o l’arrivo di un codice non bastano. Una conferma in un’altra scheda richiede un aggiornamento nella prima o una notifica affidabile di avvenuta verifica.
 
-L’attesa si esaurisce al primo evento e dura 30 minuti per impostazione predefinita. Il cambio scheda sospende la verifica. Alla perdita della vista originale è necessaria una nuova selezione. Nella [guida al rientro](../docs/handoff.md) trovi i criteri per i pulsanti disabilitati, i cambi di origine e le pagine dinamiche. Per suggerire il flusso a una skill scelta usa `--only` e `--route handoff`.
+Per il [browser integrato di Codex](../docs/handoff.md#codex-desktop-in-app-browser) aggiungi `--codex-iab` sia alla prova sia alla registrazione. Usa il PID dell’app principale e verifica che una sola scheda abbia l’origine iniziale. Con `--target codex` il risveglio torna nella chat di origine quando è libera, anche in modalità `background`. Con `local` usa `--target wait` con un chiamante attivo.
+
+L’attesa si esaurisce al primo evento e dura 30 minuti per impostazione predefinita. Il cambio scheda sospende la verifica nei browser esterni. Il browser integrato può mantenere disponibile la scheda originale in secondo piano. Alla perdita della vista originale è necessaria una nuova selezione. Nella [guida al rientro](../docs/handoff.md) trovi i criteri per i pulsanti disabilitati, i cambi di origine e le pagine dinamiche. Per suggerire il flusso a una skill scelta usa `--only` e `--route handoff`.
 
 Se manca un evento osservabile puoi registrare `agent-wake watch --target wait check-in device-setup`. Nel dettaglio dell’attesa la persona può chiedere una nuova verifica senza scrivere in chat. Il segnale vale una volta, di norma per 30 minuti. Non dimostra il completamento e non autorizza azioni. [Procedura e limiti](../docs/dashboard.md#ask-the-task-to-check-again).
 

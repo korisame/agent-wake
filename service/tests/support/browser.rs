@@ -1,4 +1,4 @@
-//! Double opt-in. A real Safari window, a real Codex CLI and a loopback-only
+//! Double opt-in. Safari or Codex Desktop, a real Codex CLI and a loopback-only
 //! synthetic page and model. Never operates on a user's account or real login.
 use super::*;
 
@@ -151,7 +151,7 @@ impl Page {
     fn open(self) -> Result<(String, Safari, TcpStream)> {
         if std::env::var_os("AGENT_WAKE_TEST_OPEN_MANUALLY").is_some() {
             eprintln!(
-                "Open this synthetic URL in its own Safari window. Close it after the test. {}",
+                "Open the synthetic URL in the test browser. Close it after the test. {}",
                 self.url
             );
             let stream = self.loaded.join().expect("page thread panicked")?;
@@ -234,7 +234,7 @@ fn local_page(destination: Option<&Page>) -> Result<Page> {
                 )?;
             }
         }
-        anyhow::bail!("Safari did not load the synthetic event stream")
+        anyhow::bail!("browser did not load the synthetic event stream")
     });
     Ok(Page {
         origin,
@@ -250,6 +250,18 @@ fn safari() -> Result<String> {
     let pid = pid.trim();
     ensure!(pid.parse::<u32>()? > 1);
     Ok(pid.to_string())
+}
+
+fn handoff_browser() -> Result<(String, bool)> {
+    if let Ok(pid) = std::env::var("AGENT_WAKE_TEST_IAB_PID") {
+        ensure!(
+            std::env::var_os("AGENT_WAKE_TEST_OPEN_MANUALLY").is_some(),
+            "the desktop test requires a manually opened tab"
+        );
+        agent_wake::handoff::Handoff::check_desktop(pid.parse()?)?;
+        return Ok((pid, true));
+    }
+    Ok((safari()?, false))
 }
 
 #[test]
@@ -315,9 +327,9 @@ fn empty_inbox_link_and_numbered_title_wake_once() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires running Safari, Accessibility, Automation permission and installed Codex CLI"]
+#[ignore = "requires a test browser, Accessibility and installed Codex CLI"]
 fn original_session_after_manual_return() -> Result<()> {
-    let pid = safari()?;
+    let (pid, iab) = handoff_browser()?;
     let (_tmp, h, cli, model) = fixture()?;
     let (events, received) = mpsc::channel();
     let server = thread::spawn(move || -> Result<()> {
@@ -344,7 +356,7 @@ fn original_session_after_manual_return() -> Result<()> {
         "LOCAL_SEED"
     );
     let (origin, mut window, mut changes) = local_page(None)?.open()?;
-    let args = [
+    let mut args = vec![
         "--pid",
         &pid,
         "--origin",
@@ -355,6 +367,10 @@ fn original_session_after_manual_return() -> Result<()> {
         "--pending",
         "Waiting locally",
     ];
+    if iab {
+        args.extend(["--codex-iab", "--reconcile-seconds", "2"]);
+        support::run(&h, &["codex-delivery", "background"])?;
+    }
     let check = [&["handoff-check"][..], &args].concat();
     wait_until(|| support::run(&h, &check).is_ok())?;
     let arm = [
@@ -362,8 +378,16 @@ fn original_session_after_manual_return() -> Result<()> {
         &args,
     ]
     .concat();
-    let (_service, registration) = support::first(&h, &arm)?;
+    let mut cmd = support::command(&h, &arm);
+    if iab {
+        cmd.env("CODEX_THREAD_ID", &tid);
+    }
+    let (_service, registration) = support::first_command(&h, &mut cmd)?;
     assert_eq!(registration["state"], "armed");
+    if iab {
+        assert_eq!(registration["pin"], "codex-iab");
+        assert_eq!(registration["codex_idle_only"], true);
+    }
     let id = registration["id"].as_str().context("missing id")?;
     let state = support::run(&h, &["show", id])?.to_string();
     for marker in [
@@ -428,9 +452,9 @@ fn original_session_after_manual_return() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires running Safari, Accessibility and Automation permission"]
+#[ignore = "requires a test browser and Accessibility"]
 fn exact_return_origin_and_disabled_button() -> Result<()> {
-    let pid = safari()?;
+    let (pid, iab) = handoff_browser()?;
     for redirect in [false, true] {
         let tmp = tempfile::tempdir()?;
         let h = tmp.path();
@@ -452,6 +476,9 @@ fn exact_return_origin_and_disabled_button() -> Result<()> {
             "--pending",
             "Waiting locally",
         ];
+        if iab {
+            args.extend(["--codex-iab", "--reconcile-seconds", "2"]);
+        }
         if redirect {
             args.extend(["--from-origin", &origin]);
         } else {

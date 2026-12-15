@@ -47,6 +47,12 @@ fn event_id(session: &str, id: &str, generation: u32) -> String {
 }
 
 fn event(job: &Job) -> String {
+    if job.in_app_browser() {
+        return format!(
+            "Agent Wake | {} | {}. Rientro nel browser integrato della chat originale. Applica la skill agent-wake. Verifica sessione, generazione, show e handoff-verify. Ritrova la stessa scheda con gli strumenti del browser autorizzati e rispetta la restituzione del controllo. Verifica account ed esito. Nessuna credenziale, codice o nuova autorizzazione. Chiudi questa generazione senza riarmarla e riprendi il compito richiesto.",
+            job.id, job.generation
+        );
+    }
     if matches!(job.source, Source::Handoff(_)) {
         return format!(
             "Agent Wake | {} | {}. Rientro da un passaggio manuale. Applica la skill agent-wake. Verifica sessione e generazione con show e handoff-verify. Controlla l’account e l’esito sul sito prima di proseguire. Non leggere credenziali o codici. Nessuna autorizzazione aggiuntiva. Chiudi questa generazione senza riarmarla.",
@@ -213,6 +219,15 @@ fn resume(rpc: &mut Rpc, job: &Job) -> Result<Route> {
     rpc.write(&json!({"method":"thread/resume","id":2,"params":{"threadId":job.session,"excludeTurns":true}}))?;
     route(&rpc.response(2)?, &job.session)
 }
+// An ephemeral fork has a different browser context. This opt-in handoff
+// needs the original idle thread. Never override local-only delivery.
+fn destination(job: &Job, mode: Delivery) -> Option<Delivery> {
+    if job.in_app_browser() {
+        return (mode != Delivery::Local).then_some(Delivery::Direct);
+    }
+    Some(mode)
+}
+
 pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
     use dispatch::Outcome::State;
     let store = Store::new(home.to_owned())?;
@@ -265,6 +280,9 @@ fn send_once(
         Ok(None) => return Ok(None),
         Err(_) => return Ok(Some(State(Phase::NeedsHost))),
     };
+    let Some(mode) = destination(job, mode) else {
+        return Ok(Some(State(Phase::NeedsHost)));
+    };
     if mode != Delivery::Direct {
         return background::send(store, job, end, mode).map(Some);
     }
@@ -287,6 +305,14 @@ fn send_once(
             skill_request(job, &path)
         }
         Route::Tool => {
+            // A busy writer may have delayed the wake. A stale panel must
+            // not start a new model turn even if the first read succeeded.
+            if job.in_app_browser() {
+                if job.verify_return().is_err() {
+                    return Ok(Some(State(Phase::Failed)));
+                }
+                current_dispatch(store, job)?;
+            }
             rpc.allow_turn(if job.codex_idle_only {
                 end
             } else {

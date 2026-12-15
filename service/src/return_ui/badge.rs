@@ -92,7 +92,7 @@ struct View {
 impl View {
     fn new(rule: &WebBadge, cursor: &Cursor) -> Result<Self> {
         Ok(Self {
-            bound: Bound::new(rule.pid, cursor)?,
+            bound: Bound::new(rule.pid, cursor, false)?,
             control: None,
         })
     }
@@ -173,7 +173,13 @@ pub fn can_recover(pid: u32, cursor: &Cursor) -> bool {
 pub fn preflight(rule: &WebBadge, cursor: &mut Cursor) -> Result<serde_json::Value> {
     rule.validate()?;
     let scope = complete_read(|| {
-        Scope::selection(rule.pid, &rule.origin, Some(&rule.path), rule.unique_window)
+        Scope::selection(
+            rule.pid,
+            &rule.origin,
+            Some(&rule.path),
+            rule.unique_window,
+            false,
+        )
     })?;
     cursor.stamp = scope.key();
     let mut view = View::new(rule, cursor)?;

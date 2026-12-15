@@ -1,7 +1,7 @@
 //! Exact, caller-chosen conditions for the return from a human step.
 //! Only comparisons survive registration. No site URL, page text or form data.
 use crate::sources::fingerprint;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +39,11 @@ pub struct Handoff {
     /// Instead of the browser's focused window, require exactly one selected tab at the initial origin.
     #[arg(long)]
     pub unique_window: bool,
+    /// Pin one embedded browser tab in Codex Desktop across all its windows.
+    /// With --target codex, deliver to the original thread, never a fork.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_iab: bool,
     /// Only for browsers with missing events. Recheck the same local view after 2 to 60 quiet seconds.
     #[arg(long, value_parser=clap::value_parser!(u8).range(2..=60))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +112,18 @@ pub(crate) fn parse_origin(x: &str) -> Option<String> {
     site(s, h, p)
 }
 impl Handoff {
+    /// The caller checks the owning user, boot and PID birth separately. Do
+    /// not accept renderer helpers or treat an arbitrary web page as an app.
+    pub fn check_desktop(pid: u32) -> Result<()> {
+        let exe = crate::ipc::process_path(i32::try_from(pid)?)?;
+        let app = exe.ancestors().nth(3).context("expected Codex Desktop")?;
+        ensure!(
+            (exe.ends_with("Contents/MacOS/ChatGPT") || exe.ends_with("Contents/MacOS/Codex"))
+                && crate::alerts::identify(app)?.0 == "com.openai.codex",
+            "use the main Codex Desktop process for --codex-iab"
+        );
+        Ok(())
+    }
     pub fn normalize(&mut self) -> Result<()> {
         let host = |x: &str| {
             parse_origin(x).ok_or_else(|| {
@@ -131,6 +148,11 @@ impl Handoff {
             .filter(|s| s != &self.origin);
         self.ready = marker(&self.ready)?;
         self.pending = self.pending.as_deref().map(marker).transpose()?;
+        if self.codex_iab {
+            // Embedded tabs can stay mounted outside the active chat. Never
+            // let window focus silently break a tie at registration.
+            self.unique_window = true;
+        }
         self.validate()
     }
     pub fn start(&self) -> &str {
@@ -145,6 +167,10 @@ impl Handoff {
         ensure!(
             (2..=i32::MAX as u32).contains(&self.pid),
             "invalid browser PID"
+        );
+        ensure!(
+            !self.codex_iab || self.unique_window,
+            "in-app browser requires unambiguous window selection"
         );
         ensure!(
             digest(&self.origin)
@@ -172,6 +198,33 @@ impl Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_handoff_is_explicit_and_preserves_older_rules() -> Result<()> {
+        let mut rule: Handoff = serde_json::from_value(serde_json::json!({
+            "pid": 42, "role": "link", "unique_window": false,
+            "origin": "https://app.example.org", "ready": "Open project",
+            "pending": "Sign in"
+        }))?;
+        assert!(!rule.codex_iab);
+        assert!(serde_json::to_value(&rule)?.get("codex_iab").is_none());
+        rule.codex_iab = true;
+        rule.normalize()?;
+        assert!(rule.unique_window);
+        let json = serde_json::to_string(&rule)?;
+        for marker in ["example.org", "Open project", "Sign in"] {
+            assert!(!json.contains(marker));
+        }
+        assert_eq!(serde_json::from_str::<Handoff>(&json)?, rule);
+        rule.unique_window = false;
+        assert!(rule.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn command_line_process_cannot_act_as_an_embedded_browser() {
+        assert!(Handoff::check_desktop(std::process::id()).is_err());
+    }
+
     #[test]
     fn exact_origin() {
         assert!(parse_origin("https://example.org").is_some());

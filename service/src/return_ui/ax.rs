@@ -168,6 +168,44 @@ impl Element {
     pub fn busy(&self) -> bool {
         self.flag("AXLoaded") == Some(false) || self.flag("AXElementBusy") == Some(true)
     }
+    pub(super) fn desktop_root(&self) -> bool {
+        let Some(u) = self.attr("AXURL").and_then(|v| v.downcast_into::<CFURL>()) else {
+            return false;
+        };
+        let raw = u.as_concrete_TypeRef();
+        // SAFETY: the CFURL remains live throughout the component queries.
+        unsafe {
+            part(CFURLCopyScheme(raw)).as_deref() == Some("app")
+                && part(CFURLCopyHostName(raw)).as_deref() == Some("-")
+                && CFURLGetPortNumber(raw) == -1
+        }
+    }
+    /// Only for groups in the desktop shell. Never on site content.
+    pub(super) fn desktop_layer(&self, marker: &str) -> bool {
+        let Some(list) = self
+            .attr("AXDOMClassList")
+            .and_then(|v| v.downcast_into::<CFArray>())
+        else {
+            return false;
+        };
+        if !(4..=32).contains(&list.len()) {
+            return false;
+        }
+        let mut required = ["pointer-events-none", "fixed", "inset-0", marker];
+        for value in list.get_all_values() {
+            if value.is_null() {
+                return false;
+            }
+            // SAFETY: the live AX attribute array retains its CF objects.
+            let item = unsafe { CFType::wrap_under_get_rule(value) };
+            if let Some(name) = item.downcast_into::<CFString>().and_then(short)
+                && let Some(token) = required.iter_mut().find(|v| **v == name)
+            {
+                *token = "";
+            }
+        }
+        required == [""; 4]
+    }
     pub fn origin(&self) -> Option<String> {
         let u = self.attr("AXURL")?.downcast_into::<CFURL>()?;
         let r = u.as_concrete_TypeRef();

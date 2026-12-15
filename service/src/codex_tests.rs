@@ -33,6 +33,38 @@ pub(super) fn job() -> Job {
 }
 
 #[test]
+fn only_embedded_returns_need_the_original_browser_session() -> Result<()> {
+    let mut j = job();
+    let rule: agent_wake::handoff::Handoff = serde_json::from_value(json!({
+        "pid": 42, "role": "button", "unique_window": true,
+        "origin": "https://app.example.org", "ready": "Open project"
+    }))?;
+    j.source = Source::Handoff(Box::new(rule));
+    j.source.normalize()?;
+    for mode in [Delivery::Background, Delivery::Direct, Delivery::Local] {
+        assert_eq!(destination(&j, mode), Some(mode));
+    }
+    let Source::Handoff(rule) = &mut j.source else {
+        unreachable!()
+    };
+    rule.codex_iab = true;
+    j.codex_idle_only = true;
+    assert_eq!(
+        destination(&j, Delivery::Background),
+        Some(Delivery::Direct)
+    );
+    assert_eq!(destination(&j, Delivery::Direct), Some(Delivery::Direct));
+    assert_eq!(destination(&j, Delivery::Local), None);
+    let request = tool_request(&j);
+    assert_eq!(request["params"]["threadId"], j.session);
+    assert_eq!(request["params"]["input"], json!([]));
+    let output = request["params"]["toolOutput"]["output"].as_str().unwrap();
+    assert!(output.contains("handoff-verify"));
+    assert!(!output.contains("Open project") && !output.contains("example.org"));
+    Ok(())
+}
+
+#[test]
 fn local_writer_lock_is_session_scoped_and_leaves_state_available() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::new(tmp.path().canonicalize()?)?;

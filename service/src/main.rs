@@ -465,6 +465,9 @@ impl Job {
     fn needs_original_page(&self) -> bool {
         matches!(self.source, Source::Handoff(_)) && !self.emitted
     }
+    fn in_app_browser(&self) -> bool {
+        matches!(&self.source, Source::Handoff(rule) if rule.codex_iab)
+    }
     fn verify_return(&self) -> Result<()> {
         let Source::Handoff(rule) = &self.source else {
             bail!("not a handoff")
@@ -600,6 +603,12 @@ impl Job {
         }
         if let Source::Handoff(rule) = &self.source {
             rule.validate()?;
+            ensure!(
+                !rule.codex_iab
+                    || self.target == Target::Wait
+                    || (self.target == Target::Codex && self.codex_idle_only),
+                "in-app browser needs the original Codex turn or a local waiter"
+            );
         }
         if let Source::CheckIn { name } = &self.source {
             ensure!(
@@ -699,6 +708,9 @@ fn receipt(j: &Job) -> serde_json::Value {
     let mut data = serde_json::json!({"id":j.id,"target":j.target,"session":j.session,"state":j.phase,"generation":j.generation,"until":j.until,"worker":j.worker,"changed":j.changed,"fault":j.fault,"reader":j.reader,"ending":j.cursor.ending});
     if j.codex_idle_only {
         data["codex_idle_only"] = true.into();
+    }
+    if j.in_app_browser() {
+        data["pin"] = "codex-iab".into();
     }
     if let Some(badge) = j.cursor.badge {
         data["counter_available"] = badge.available.into();
@@ -1100,6 +1112,17 @@ fn main() -> Result<()> {
                     ..Default::default()
                 },
             };
+            if job.in_app_browser() && target == Target::Codex {
+                ensure!(
+                    std::env::var("CODEX_THREAD_ID").as_deref() == Ok(job.session.as_str()),
+                    "arm the in-app browser from its original Codex thread"
+                );
+                ensure!(
+                    codex::delivery(&store, None)? != codex::Delivery::Local,
+                    "local delivery keeps the original thread untouched, use --target wait"
+                );
+                job.codex_idle_only = true;
+            }
             job.check_identity()?;
             dispatch::validate(&home, &job)?;
             let _lease = job.source.app().map(|a| a.acquire(&home)).transpose()?;

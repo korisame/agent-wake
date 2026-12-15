@@ -47,6 +47,29 @@ agent-wake handoff-verify "$id" --generation "$gen"
 
 Check the actual account and the result on the trusted site with an authorized interface. Once the wait is resolved, run `agent-wake finish "$id" --generation "$gen"` and verify its absence from `list --all`. Continue only the previously authorized work. A return never authorizes a submission, purchase, payment, message or change of account.
 
+## Codex Desktop in-app browser
+
+Use this option when the original conversation has an embedded browser tab on this Mac. Confirm the exact tab with the client's browser tools. Keep just one mounted tab at the starting origin across the app. Other conversations can have mounted tabs, even in the background. If several match, registration fails. Keep the user's other tabs intact.
+
+Run the following from the originating thread. Check the app identity and replace the example controls with public names already verified for the site. Use a positive return control on the signed-in page. Include the initial control when possible.
+
+```sh
+set -eu
+: "${CODEX_THREAD_ID:?Run from the original Codex conversation}"
+app=$(lsappinfo find bundleID=com.openai.codex)
+pid=$(lsappinfo info -only pid "$app" | awk '$1 == "pid" && $2 == "=" {print $3}')
+set -- --codex-iab --pid "$pid" --origin https://app.example.org \
+  --pending 'Sign in' --ready 'Open project' --reconcile-seconds 3
+agent-wake handoff-check "$@"
+agent-wake watch --target codex handoff "$@"
+```
+
+Check for `pin: codex-iab` in the preview, then verify the watch ID, generation, original session, reader and `armed` state. On a required manual step, keep the tab available and use the client's normal handover. A wake grants no control. Follow the client's rules on return, run `handoff-verify`, check the actual tab and account, and close the generation as above.
+
+The desktop exposes an application shell and a separate browser layer through Accessibility. The reader checks the main process and bundle, identifies that layer and compares the exact starting origin across the mounted top-level tabs. It pins the window, application document and two stable wrapper elements. The site document may change or move with the browser panel. Switching tabs never transfers the watch, and the original tab may remain observable in the background. Closing or replacing the tab, restarting the app or losing the recognized layout requires review. If the preview fails, keep a manual return. Support depends on the desktop layout and Accessibility permission.
+
+An embedded tab belongs to the original chat. With `--target codex` the command checks `CODEX_THREAD_ID`, enables idle-only delivery and uses the original chat even in `background` mode. An open waiter in that chat gets the event first. Otherwise the service waits up to twelve minutes for the writer, bounded by the watch deadline, then checks the original page again before starting a turn. It never queues a skill. In `local` mode, use `--target wait` and keep an authorized caller available. The global delivery setting stays unchanged.
+
 ## Match options
 
 Use the same source arguments in the preflight and registration. Global watch options such as `--until` go before `handoff`.
@@ -68,10 +91,19 @@ The native reader uses [Accessibility notifications](https://developer.apple.com
 - In a verified local Codex thread, replace `--target wait` with `--target codex` to return to that thread. Use the current `CODEX_THREAD_ID`. Verify the generation on receipt. A tool event or a skill queue entry can appear in the client history.
 - In a client that can stay open, use `--target wait` with `await` or [scoped MCP](clients.md). A client that can only display text needs a separate authorized caller for verification. For the Antigravity CLI use its native receipt protocol. Preserve client-specific handback rules. A browser that requires the user to return control explicitly still requires that step.
 - A handoff lasts 30 minutes by default. Set an absolute Unix deadline with `--until` for another duration up to 24 hours. One match ends observation. `await` timing out does not cancel a registration. `await --finish` rechecks the view and leaves an unconfirmed result available for review. Use separate verification when the account matters.
-- Selecting another tab pauses inspection. Return to the original tab for a fresh check. If a required window, reader, document or browser instance is lost, review the task. Do not rebind after login or reboot. Finish or stop a live browser handoff before upgrading. Use `agent-wake stop "$id" --generation "$gen"` to cancel. Confirm `stopped` or `absent`. A one-shot handoff cannot be rearmed.
+- In a standalone browser, selecting another tab pauses inspection. Return to the original tab for a fresh check. If a required window, reader, document or browser instance is lost, review the task. Do not rebind after login or reboot. Finish or stop a live browser handoff before upgrading. Use `agent-wake stop "$id" --generation "$gen"` to cancel. Confirm `stopped` or `absent`. A one-shot handoff cannot be rearmed.
 - A page may hide controls from Accessibility or omit change events. In local tests Safari reported in-place changes. Chromium missed some dynamic replacements. Prefer a native completion event if available. Otherwise use the explicit local reconciliation option only when appropriate. It does not reload a page, query the service or call a model. If the browser cannot expose the state, keep manual return.
 
 ## Reproduce the browser tests
+
+For the embedded browser, set `pid` as above. Run the two tests below in `service/` and open each printed loopback URL in the same disposable in-app tab within two minutes. The tests use a temporary home, a simulated local model and the installed Codex CLI. They check a disabled button, a different return origin, stale verification, one original-thread wake in background mode and cleanup. Close the disposable tab when done.
+
+```sh
+AGENT_WAKE_TEST_OPEN_MANUALLY=1 AGENT_WAKE_TEST_IAB_PID="$pid" \
+  cargo test --release --locked --features browser-tests --test codex -- \
+  browser::original_session_after_manual_return browser::exact_return_origin_and_disabled_button \
+  --ignored --nocapture --test-threads=1
+```
 
 For a background run, optionally reserve an empty Safari window containing only `about:blank`. Set `AGENT_WAKE_TEST_SAFARI_WINDOW` to that window's numeric ID for this test command only. The test rejects a nonempty window and restores the blank tab on completion. This option belongs to the opt-in tests. The installed listener never navigates a browser.
 

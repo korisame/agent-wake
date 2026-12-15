@@ -2,6 +2,7 @@
 //! counter. Keep the original browser, window and tab. No browser script runs.
 mod ax;
 pub mod badge;
+mod iab;
 mod reader;
 pub(crate) mod window;
 pub use reader::Reader;
@@ -132,9 +133,34 @@ struct Scope {
     window: Element,
     tab: Option<Element>,
     first: Element,
+    mount: Option<iab::Mount>,
 }
 impl Scope {
-    fn selection(pid: u32, origin: &str, path: Option<&str>, unique_window: bool) -> Result<Self> {
+    fn views(window: &Element, codex_iab: bool) -> Result<Vec<Self>> {
+        let Shell { tab, page } = shell(window)?;
+        let Some(first) = page else {
+            return Ok(Vec::new());
+        };
+        if codex_iab {
+            return iab::views(window, first);
+        }
+        Ok(vec![Self {
+            window: window.clone(),
+            tab,
+            first,
+            mount: None,
+        }])
+    }
+    fn selection(
+        pid: u32,
+        origin: &str,
+        path: Option<&str>,
+        unique_window: bool,
+        codex_iab: bool,
+    ) -> Result<Self> {
+        if codex_iab {
+            Handoff::check_desktop(pid)?;
+        }
         let app = Element::app(pid)?;
         app.short_timeout();
         let windows = if unique_window {
@@ -154,29 +180,39 @@ impl Scope {
             if unique_window && window.role().as_deref() == Some("AXScrollArea") {
                 continue;
             }
-            let Shell { tab, page } = shell(&window)?;
-            let Some(first) = page else { continue };
-            if first.origin().as_deref() != Some(origin)
-                || path.is_some_and(|p| !first.matches_path(p))
-            {
-                continue;
+            for view in Self::views(&window, codex_iab)? {
+                if view.first.origin().as_deref() != Some(origin)
+                    || path.is_some_and(|p| !view.first.matches_path(p))
+                {
+                    continue;
+                }
+                ensure!(
+                    result.is_none(),
+                    "more than one browser view at this origin, use one unambiguous tab"
+                );
+                result = Some(view);
             }
-            ensure!(
-                result.is_none(),
-                "more than one window at this origin, select the right window"
-            );
-            result = Some(Self { window, tab, first });
         }
-        result.context("no selected browser page at the exact initial origin")
+        result.context(if codex_iab {
+            "no embedded tab at the exact initial origin, check the open Codex browser panel"
+        } else {
+            "no selected browser page at the exact initial origin"
+        })
     }
     fn key(&self) -> String {
         let pin = self.tab.as_ref().unwrap_or(&self.first);
-        let selected = hex::encode(Sha256::digest(format!(
-            "{}:{}:{}",
-            self.window.id(),
-            self.tab.is_some(),
-            pin.id()
-        )));
+        let identity = if let Some(mount) = &self.mount {
+            format!(
+                "iab-v1:{}:{}:{}:{}",
+                self.window.id(),
+                mount.host.id(),
+                mount.slot.id(),
+                pin.id()
+            )
+        } else {
+            format!("{}:{}:{}", self.window.id(), self.tab.is_some(), pin.id())
+        };
+        let selected = hex::encode(Sha256::digest(identity));
         format!("{}.{selected}", Self::window_key(&self.window))
     }
     fn window_key(window: &Element) -> String {
@@ -184,7 +220,10 @@ impl Scope {
     }
     /// After registration, look up the native window by identity. Never
     /// search a second browser window by site or assume it still has focus.
-    fn pinned(pid: u32, cursor: &Cursor) -> Result<Self> {
+    fn pinned(pid: u32, cursor: &Cursor, codex_iab: bool) -> Result<Self> {
+        if codex_iab {
+            Handoff::check_desktop(pid)?;
+        }
         let (handle, _) = cursor.stamp.split_once('.').context("missing window pin")?;
         let app = Element::app(pid)?;
         app.short_timeout();
@@ -194,19 +233,31 @@ impl Scope {
             .filter(|w| Self::window_key(w) == handle);
         let window = same.next().context("original window unavailable")?;
         ensure!(same.next().is_none(), "ambiguous window pin");
-        let Shell { tab, page } = shell(&window)?;
-        let scope = Self {
-            window,
-            tab,
-            first: page.context("original page unavailable")?,
-        };
-        ensure!(
-            scope.key() == cursor.stamp,
-            "original tab or document unavailable"
-        );
+        let mut matching = Self::views(&window, codex_iab)?
+            .into_iter()
+            .filter(|scope| scope.key() == cursor.stamp);
+        let scope = matching
+            .next()
+            .context("original tab or document unavailable")?;
+        ensure!(matching.next().is_none(), "ambiguous tab pin");
         Ok(scope)
     }
     fn selected(&self) -> Result<Option<Element>> {
+        if let Some(mount) = &self.mount {
+            // Only the originally captured native references may match. The
+            // document may be briefly absent during a navigation.
+            ensure!(
+                mount.slot.role().as_deref() == Some("AXGroup")
+                    && self.tab.as_ref().and_then(Element::role).as_deref() == Some("AXGroup"),
+                "original embedded tab closed"
+            );
+            let mut views = Self::views(&self.window, true)?
+                .into_iter()
+                .filter(|v| v.mount == self.mount && v.tab == self.tab);
+            let page = views.next().map(|view| view.first);
+            ensure!(views.next().is_none(), "ambiguous embedded tab");
+            return Ok(page);
+        }
         let current = shell(&self.window)?;
         if let Some(tab) = &self.tab {
             ensure!(tab.role().is_some(), "the original tab closed");
@@ -246,8 +297,15 @@ pub fn preflight(rule: &Handoff, cursor: &mut Cursor) -> Result<serde_json::Valu
             && cursor.binding == process::boot()?,
         "browser instance changed"
     );
-    let scope =
-        complete_read(|| Scope::selection(rule.pid, rule.start(), None, rule.unique_window))?;
+    let scope = complete_read(|| {
+        Scope::selection(
+            rule.pid,
+            rule.start(),
+            None,
+            rule.unique_window,
+            rule.codex_iab,
+        )
+    })?;
     ax::begin_read();
     ensure!(!scope.first.busy(), "let the waiting page finish loading");
     let initial = inspect(&scope.first, rule)?;
@@ -273,7 +331,9 @@ pub fn preflight(rule: &Handoff, cursor: &mut Cursor) -> Result<serde_json::Valu
         "waiting control not present"
     );
     cursor.stamp = scope.key();
-    let pin = if scope.tab.is_some() {
+    let pin = if scope.mount.is_some() {
+        "codex-iab"
+    } else if scope.tab.is_some() {
         "tab"
     } else {
         "document"
@@ -291,7 +351,7 @@ pub fn verify(rule: &Handoff, cursor: &Cursor) -> Result<()> {
         "browser instance changed"
     );
     complete_read(|| {
-        let scope = Scope::pinned(rule.pid, cursor)?;
+        let scope = Scope::pinned(rule.pid, cursor, rule.codex_iab)?;
         ensure!(
             !scope.first.busy() && scope.first.origin().as_ref() == Some(&rule.origin),
             "original page unavailable"
@@ -317,13 +377,13 @@ struct Bound {
     page: Option<(Element, Observer)>,
 }
 impl Bound {
-    fn new(pid: u32, cursor: &Cursor) -> Result<Self> {
+    fn new(pid: u32, cursor: &Cursor, codex_iab: bool) -> Result<Self> {
         ensure!(
             cursor.position == i64::try_from(process::birth(pid)?)?
                 && cursor.binding == process::boot()?,
             "browser instance changed"
         );
-        let scope = complete_read(|| Scope::pinned(pid, cursor))?;
+        let scope = complete_read(|| Scope::pinned(pid, cursor, codex_iab))?;
         let window = Observer::subscribe(
             &scope.window,
             &[
