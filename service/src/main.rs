@@ -32,6 +32,7 @@ mod scope;
 mod skill_file;
 mod skill_routes;
 mod skills;
+mod turn_hook;
 mod worker;
 use agent_wake::{events, sources};
 use anyhow::{Context, Result, bail, ensure};
@@ -59,6 +60,8 @@ struct Cli {
 enum Action {
     /// Wait once in this terminal. For signal, check-in and agy-usage use watch.
     Listen(listen::Options),
+    /// Receive or configure one session's native Gemini CLI or Copilot CLI stop hook.
+    TurnHook(turn_hook::Options),
     /// Validate the existing Hermes profile and billing evidence without starting a turn.
     HermesCheck {
         #[arg(long)]
@@ -130,7 +133,7 @@ enum Action {
         /// Deliver one distinct indexed message per generation, even in a burst.
         #[arg(long)]
         per_message: bool,
-        /// Cap deliveries. Use 1 for a single event or N for N distinct indexed messages.
+        /// Cap deliveries. Use N for indexed messages, arrivals, log lines, turns or signals.
         #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
         /// Private local case reference. Never sent to a model as part of the wake prompt.
@@ -542,12 +545,18 @@ impl Job {
             ensure!(
                 if self.source.messages() {
                     self.delivery.is_some()
-                } else if matches!(self.source, Source::Arrival(_) | Source::LogLine(_)) {
+                } else if matches!(
+                    self.source,
+                    Source::Arrival(_)
+                        | Source::LogLine(_)
+                        | Source::Turn(_)
+                        | Source::Signal { .. }
+                ) {
                     true
                 } else {
                     limit == 1
                 },
-                "--stop-after above 1 requires arrival, log-line, whatsapp, beeper, beeper-requests, mail or mail-set"
+                "--stop-after above 1 requires arrival, log-line, turn, signal, whatsapp, beeper, beeper-requests, mail or mail-set"
             );
         }
         if let Some(q) = &self.delivery {
@@ -744,6 +753,9 @@ fn main() -> Result<()> {
         return skills::run(&requested.canonicalize()?, options);
     }
     let home = requested.canonicalize()?;
+    if let Action::TurnHook(options) = args.command {
+        return turn_hook::run(&home, options);
+    }
     if let Action::HermesCheck { session, hermes } = args.command {
         return hermes.check(&home, &session);
     }
@@ -783,6 +795,7 @@ fn main() -> Result<()> {
         Action::Dashboard { names, history } => return dashboard::run(&store, names, history),
         Action::Quiet(options) => return routine::edit(&store, options),
         Action::Skills(_)
+        | Action::TurnHook(_)
         | Action::HermesCheck { .. }
         | Action::Listen(_)
         | Action::AlertCheck(_)
@@ -1158,8 +1171,9 @@ fn main() -> Result<()> {
             ensure!(j.until.is_none_or(|t| t > now()), "expired signal");
             ensure!(matches!(j.source, Source::Signal { .. }), "not a signal");
             ensure!(
-                j.cursor.quiet.is_none() || generation.is_some(),
-                "include --generation after a routine signal"
+                (j.cursor.quiet.is_none() && j.stop_after.is_none_or(|n| n == 1))
+                    || generation.is_some(),
+                "include --generation for counted or filtered signals"
             );
             if routine {
                 j.routine_signal()?;

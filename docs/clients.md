@@ -8,9 +8,9 @@ A **source** tells Agent Wake what to observe. A **target** determines who recei
 | Antigravity CLI 1.5.30 | Live | Live MCP | Live on two model families. The conversation shows `Agent Wake` |
 | Hermes 0.23.0 | Live | Live MCP | Dedicated local oneshot. One included provider tested live, alternate profile and provider contracts tested offline. The conversation shows `Agent Wake` |
 | Claude Code 2.1.245 | Live local transcript | Live stdio discovery and tool call with a test backend | No direct adapter or inference backend in this project |
-| Gemini CLI 0.73.0 and GitHub Copilot CLI 1.0.126 | No adapter | Local tool calls with a test backend | No direct adapter |
-| Grok Build 1.0.77 | No adapter | Local tool search and call with a test backend | No direct adapter |
-| OpenCode 1.19.6 and 2.5.1 | No adapter | Local tool calls with a test backend in both configuration formats | No direct adapter |
+| Gemini CLI 0.73.0 and GitHub Copilot CLI 1.0.126 | [Native stop hooks](turns.md#native-turn-hooks) | Local tool calls with a test backend | No direct adapter |
+| Grok Build 1.0.77 | [Local event log](turns.md#grok-build) | Local tool search and call with a test backend | No direct adapter |
+| OpenCode 1.19.6 and 2.5.1 | [Local database](turns.md#opencode) | Local tool calls with a test backend in both configuration formats | No direct adapter |
 | Antigravity desktop 2.40.0 | Live, two generations in the same conversation | Depends on the host | No direct adapter |
 | Antigravity IDE | Parser fixture | Depends on the host | No direct adapter |
 

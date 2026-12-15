@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve the actual exit status when a very short command finishes during registration with the bundled time limit helper.
+
+- Observe a local Grok Build or OpenCode turn. Generate session-specific completion hooks for Gemini CLI and GitHub Copilot CLI. Bound a sequence of turns or generation-specific signals with `--stop-after`.
+
 - Install one shared skill with `sh packaging/skill.sh agents install`. Preview shared guidance independently of Codex and opt into native Gemini, Copilot, Grok or OpenCode folders with `--include`.
 
 - Generate scoped MCP settings for Gemini CLI, GitHub Copilot CLI, Grok Build and both OpenCode configuration formats. Use `--config stdio` for a minimal `mcpServers` fragment. Single waits and groups use the same selectors.

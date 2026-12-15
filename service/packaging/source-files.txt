@@ -22,6 +22,7 @@ docs/quiet.md
 docs/recipes.md
 docs/skill-links.md
 docs/technical-disclosure.md
+docs/turns.md
 docs/web-badge.md
 service/.gitignore
 service/Cargo.lock
@@ -83,6 +84,7 @@ service/src/main.rs
 service/src/mcp.rs
 service/src/messages.rs
 service/src/observer.rs
+service/src/opencode.rs
 service/src/process.rs
 service/src/quiet.rs
 service/src/recovery.rs
@@ -102,6 +104,7 @@ service/src/store.rs
 service/src/tests.rs
 service/src/timeout.rs
 service/src/turn.rs
+service/src/turn_hook.rs
 service/src/usage.rs
 service/src/web_badge.rs
 service/src/whatsapp.rs
@@ -135,6 +138,7 @@ service/tests/support/mod.rs
 service/tests/support/quiet.rs
 service/tests/timeout.rs
 service/tests/turn.rs
+service/tests/turn_hook.rs
 service/tests/usage.rs
 service/tests/whatsapp.rs
 service/tests/window_badge.rs

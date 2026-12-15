@@ -236,7 +236,14 @@ fn foreground_follows_final_turns_only_and_stops_with_its_watch() -> Result<()> 
             )?;
         }
         let out = follower.wait_with_output()?;
-        ensure!(out.status.success() != cancel);
+        ensure!(!String::from_utf8_lossy(&out.stderr).contains("test-marker-do-not-save"));
+        ensure!(
+            out.status.success() != cancel,
+            "follower exited with {} (cancel={cancel}, second query={}): {}",
+            out.status,
+            queries.join("second").exists(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
         ensure!(queries.join("second").exists() != cancel);
         if !cancel {
             ensure!(serde_json::from_slice::<Value>(&out.stdout)?["crossed"] == true);

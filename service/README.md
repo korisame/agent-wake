@@ -177,11 +177,15 @@ agent-wake watch --target wait artifact "$export" --quiet-ms 1000 --bytes "$size
 agent-wake watch --target wait process --pid "$pid"
 agent-wake watch --target wait turn --harness codex --from-session "$source_thread"
 agent-wake watch --target wait turn --harness claude --from-session "$uuid" --transcript "$transcript"
+agent-wake watch --target wait turn --harness grok --from-session "$uuid" --transcript "$events"
+agent-wake watch --target wait --stop-after 2 turn --harness opencode --from-session "$sid"
 agent-wake watch --target wait --until "$epoch" codex-usage --thread "$thread" --percent 99
 agent-wake watch --target codex --session "$thread" --after "$mark" beeper --account "$account" --chat "$room"
 agent-wake watch --target codex --session "$thread" mail-set --mailboxes "$folders" --domain "$domain" --conversation "$conversation" --exclude-from "$own_address"
 agent-wake watch --target agy --session "$conversation_id" signal batch-result
 ```
+
+Per [attendere un altro agente](../docs/turns.md), scegli il file `events.jsonl` della sessione Grok Build oppure l’ID esatto `ses_…` per OpenCode. Gemini CLI e GitHub Copilot CLI possono richiamare `turn-hook` alla fine del turno. L’opzione `--config` stampa un frammento per un profilo privato. Verifica l’esito prima del riarmo e aggiorna la generazione del callback. Rimuovi il frammento quando hai finito.
 
 Per un contatore usa `--per-message` prima di `beeper`, `mail` o `mail-set`. In questa modalità ogni generazione contiene un solo riferimento in `cursor.matches`. Se la prima attivazione ha già raggruppato una raffica e hai trattato soltanto la prima riga, usa `agent-wake rearm "$id" --generation "$gen" --per-message`. Il servizio conserva i riferimenti successivi, lo stesso ID e la posizione raggiunta. Senza questa opzione tratta tutti i messaggi pertinenti della pagina prima del riarmo. Per i soli conteggi bastano i riferimenti verificati. Non esporre il testo in chat.
 

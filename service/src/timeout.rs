@@ -56,6 +56,20 @@ fn stop_group(child: &mut Child, number: i32, grace: Duration) {
     let _ = child.wait();
 }
 
+// On macOS the kernel can remove a process from EVFILT_PROC lookup before
+// its exit status is visible to waitpid(WNOHANG). Only the direct, unreaped
+// child belongs to this launcher. ESRCH lets us finish reaping that child.
+// Other registration errors still require normal bounded cleanup.
+fn registration_failed(child: &mut Child, err: anyhow::Error) -> Result<u8> {
+    if err
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.raw_os_error() == Some(libc::ESRCH))
+    {
+        return Ok(code(child.wait()?));
+    }
+    Err(err)
+}
+
 fn supervise(child: &mut Child, limit: Instant, grace: Duration) -> Result<u8> {
     loop {
         let events = Events::new()?;
@@ -68,7 +82,9 @@ fn supervise(child: &mut Child, limit: Instant, grace: Duration) -> Result<u8> {
         if let Some(status) = child.try_wait()? {
             return Ok(code(status));
         }
-        registered?;
+        if let Err(err) = registered {
+            return registration_failed(child, err);
+        }
         let signal = INTERRUPT.load(Ordering::Relaxed);
         let remaining = limit.saturating_duration_since(Instant::now());
         if signal != 0 || remaining.is_zero() {
@@ -132,5 +148,20 @@ fn main() -> ExitCode {
             eprintln!("Agent Wake time limit failed. Use [-k GRACE] SECONDS PROGRAM [ARG ...]");
             ExitCode::from(125)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_an_already_exiting_child_can_skip_registration() -> Result<()> {
+        let mut child = Command::new("/bin/sh").args(["-c", "exit 37"]).spawn()?;
+        let error = |n| io::Error::from_raw_os_error(n).into();
+        let denied = registration_failed(&mut child, error(libc::EPERM));
+        let result = registration_failed(&mut child, error(libc::ESRCH))?;
+        assert!(denied.is_err());
+        assert_eq!(result, 37);
+        Ok(())
     }
 }

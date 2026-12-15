@@ -22,6 +22,8 @@ pub enum Harness {
     AgyIde,
     Claude,
     Hermes,
+    Grok,
+    Opencode,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
@@ -43,7 +45,7 @@ pub struct Turn {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_profile: Option<String>,
-    /// Only Claude Code needs the exact local <session-id>.jsonl file.
+    /// Exact existing Claude Code transcript or Grok Build session events.jsonl.
     #[arg(long)]
     pub transcript: Option<PathBuf>,
 }
@@ -97,8 +99,8 @@ impl Turn {
     }
     fn validate(&self) -> Result<()> {
         ensure!(
-            (self.harness == Harness::Claude) == self.transcript.is_some(),
-            "use --transcript only and always for Claude Code"
+            matches!(self.harness, Harness::Claude | Harness::Grok) == self.transcript.is_some(),
+            "use --transcript only and always for Claude Code or Grok Build"
         );
         if self.harness == Harness::Hermes {
             return hermes_id(&self.from_session);
@@ -107,6 +109,9 @@ impl Turn {
             self.from_profile.is_none(),
             "--from-profile is for Hermes only"
         );
+        if self.harness == Harness::Opencode {
+            return crate::opencode::validate(&self.from_session);
+        }
         ensure!(
             Uuid::parse_str(&self.from_session)?.to_string() == self.from_session,
             "exact session UUID required"
@@ -121,6 +126,21 @@ impl Turn {
             Harness::Hermes => {
                 hermes_profile(&root, self.from_profile.as_deref().unwrap_or("default"))?
                     .join("state.db")
+            }
+            Harness::Opencode => root.join(".local/share/opencode/opencode.db"),
+            Harness::Grok => {
+                let p = self.transcript.as_ref().context("missing Grok event log")?;
+                let session = p.parent().context("missing Grok session")?;
+                ensure!(
+                    p.file_name().is_some_and(|n| n == "events.jsonl")
+                        && session
+                            .file_name()
+                            .is_some_and(|n| n == self.from_session.as_str())
+                        && session.parent().and_then(Path::parent)
+                            == Some(root.join(".grok/sessions").as_path()),
+                    "Grok Build event log must match the selected project and session"
+                );
+                p.clone()
             }
             Harness::Claude => {
                 let p = self.transcript.as_ref().context("missing transcript")?;
@@ -156,8 +176,10 @@ impl Turn {
     pub fn subscribe(&self, home: &Path, cur: &Cursor, events: &mut Events) -> Result<()> {
         let path = self.path(home, cur)?;
         events.optional(&path)?;
-        if self.harness == Harness::Hermes {
-            events.optional(&path.with_file_name("state.db-wal"))?
+        match self.harness {
+            Harness::Hermes => events.optional(&path.with_file_name("state.db-wal"))?,
+            Harness::Opencode => events.optional(&path.with_file_name("opencode.db-wal"))?,
+            _ => {}
         }
         Ok(())
     }
@@ -181,6 +203,9 @@ impl Turn {
             return usage::codex_snapshot(home, &self.from_session);
         }
         let path = self.path(home, &Cursor::default())?;
+        if self.harness == Harness::Opencode {
+            return crate::opencode::snapshot(&path, &self.from_session);
+        }
         if self.harness == Harness::Hermes {
             let (_, binding, position) = self.hermes(&path)?;
             return Ok(Cursor {
@@ -193,6 +218,9 @@ impl Turn {
     }
     pub fn check(&self, home: &Path, cur: &mut Cursor) -> Result<bool> {
         let path = self.path(home, cur)?;
+        if self.harness == Harness::Opencode {
+            return crate::opencode::check(&path, &self.from_session, cur);
+        }
         if self.harness == Harness::Hermes {
             let (db, binding, last) = self.hermes(&path)?;
             ensure!(
@@ -235,6 +263,38 @@ impl Turn {
     }
 
     fn ending(&self, line: journal::Entry<'_>) -> Result<Option<(String, Ending)>> {
+        if self.harness == Harness::Grok {
+            // Tool completion and phase changes also appear in the same stream.
+            // Only the explicit terminal event can represent a finished turn.
+            #[derive(Deserialize)]
+            struct Event {
+                #[serde(rename = "type")]
+                kind: String,
+                ts: String,
+                outcome: String,
+            }
+            let Some(event) = line.decode::<Event>()? else {
+                return Ok(None);
+            };
+            if event.kind != "turn_ended"
+                || !(20..=40).contains(&event.ts.len())
+                || !event.ts.ends_with('Z')
+                || !event.ts.contains('T')
+                || !event
+                    .ts
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b"-:TZ.".contains(&b))
+            {
+                return Ok(None);
+            }
+            let ending = match event.outcome.as_str() {
+                "completed" => Ending::Completed,
+                "interrupted" | "cancelled" => Ending::Interrupted,
+                "failed" | "error" => Ending::Failed,
+                _ => return Ok(None),
+            };
+            return Ok(Some((event.ts, ending)));
+        }
         let Some(item) = line.decode::<Record>()? else {
             return Ok(None);
         };

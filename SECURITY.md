@@ -22,6 +22,12 @@ For process time limits Agent Wake checks the system command first, then known H
 - **Mail access.** Full Disk Access is a powerful optional system grant. Review the dedicated reader and its signature before enabling it. Check `reader-check` after replacing it. Revoke the grant when retiring the helper. No such permission is required for the local demo.
 - **Optional hooks.** Lifecycle scripts are executable code. They are disabled by default and require an explicit path and SHA-256 pin. A changed pin requires review. Only use scripts and dependencies you control.
 
+## Session observers and callbacks
+
+The [turn observers](docs/turns.md) need access to local session files. Use the exact source under your own login. Treat a terminal marker as a hint and inspect the actual outcome. Private files may change format or be edited by other processes with the same access.
+
+`turn-hook --config` prints a command for a trusted, private client profile. The output contains a local path, session identifier, watch ID and generation. Keep it out of shared repositories and remove the entry when finished. Hook input may contain private prompts and responses. The handler accepts at most 8 MiB, ignores unrelated fields and never logs the payload. Session checks reduce misrouting. They cannot authenticate a same-user process that can issue its own local signal.
+
 ## Dashboard and local data
 
 The [optional app](docs/dashboard.md) requires a trusted CLI at `~/.local/bin/agent-wake`. It uses a fixed command set, with no arbitrary shell input, model prompts or direct message reads. Treat labels, IDs, clipboard contents, screenshots, counts and activity times as private. Labels are hidden initially. The dashboard installer initializes optional recording of 100 closure and rearm events. Pausing preserves prior history. Clearing removes the archive entries and keeps active watches and outstanding deliveries. Stop requires confirmation in the app. It uses the watch ID, generation and an atomic pending-state check to protect an event that arrived while the dialog was open.

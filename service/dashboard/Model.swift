@@ -51,6 +51,8 @@ private func agent(_ key: String) -> String {
     case "agy_ide": return "Antigravity IDE"
     case "hermes": return "Hermes"
     case "claude": return "Claude Code"
+    case "grok": return "Grok Build"
+    case "opencode": return "OpenCode"
     case "wait": return L("Locale", "Local")
     default: return L("Altro", "Other")
     }

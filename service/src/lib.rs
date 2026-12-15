@@ -9,6 +9,7 @@ mod journal;
 pub mod log_line;
 mod mail;
 pub mod mailset;
+mod opencode;
 pub mod process;
 pub mod quiet;
 pub mod requests;

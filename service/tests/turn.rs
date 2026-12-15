@@ -10,6 +10,153 @@ use std::{fs, io::Write, time::Duration};
 use uuid::Uuid;
 
 #[test]
+fn grok_only_reports_new_terminal_events_for_the_selected_log() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let home = d.path().canonicalize()?;
+    let id = Uuid::new_v4().to_string();
+    let session = home.join(".grok/sessions/%2Fproject").join(&id);
+    fs::create_dir_all(&session)?;
+    let path = session.join("events.jsonl");
+    let mut log = fs::File::create_new(&path)?;
+    let event = |kind: &str, outcome: &str, second: u8| {
+        json!({
+            "type": kind, "outcome":outcome,
+            "ts":format!("2001-01-01T00:00:{second:02}.123Z"),"other":"discard-me"
+        })
+    };
+    writeln!(log, "{}", event("turn_ended", "completed", 0))?;
+    let mut source = Turn {
+        harness: Harness::Grok,
+        from_session: id.clone(),
+        from_profile: None,
+        transcript: Some(path.clone()),
+    };
+    source.normalize()?;
+    let mut cur = source.snapshot(&home)?;
+    let mut events = Events::new()?;
+    source.subscribe(&home, &cur, &mut events)?;
+    writeln!(log, "{}", event("tool_completed", "completed", 1))?;
+    writeln!(log, "{}", event("turn_ended", "pending", 2))?;
+    write!(log, "{}", event("turn_ended", "completed", 3))?;
+    ensure!(events.wait(Duration::from_secs(2))?);
+    assert!(!source.check(&home, &mut cur)?);
+    writeln!(log)?;
+    writeln!(log, "{}", event("turn_ended", "completed", 3))?;
+    writeln!(log, "{}", event("turn_ended", "failed", 4))?;
+    assert!(source.check(&home, &mut cur)?);
+    assert_eq!(cur.ending, Some(Ending::Completed));
+    assert!(source.check(&home, &mut cur)?);
+    assert_eq!(cur.ending, Some(Ending::Failed));
+    assert!(!source.check(&home, &mut cur)?);
+    assert!(!serde_json::to_string(&cur)?.contains("discard-me"));
+    source.from_session = Uuid::new_v4().to_string();
+    assert!(source.snapshot(&home).is_err());
+    source.from_session = id;
+    source.transcript = Some(session.join("chat_history.jsonl"));
+    fs::copy(&path, source.transcript.as_ref().unwrap())?;
+    assert!(source.snapshot(&home).is_err());
+    source.transcript = Some(path.clone());
+    fs::rename(&path, session.join("prior"))?;
+    fs::write(&path, "")?;
+    assert!(source.check(&home, &mut cur).is_err());
+    Ok(())
+}
+
+#[test]
+fn opencode_observes_completed_messages_and_idle_not_tools_or_other_sessions() -> Result<()> {
+    for v in [1, 2] {
+        let d = tempfile::tempdir()?;
+        let home = d.path().canonicalize()?;
+        let dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("opencode.db");
+        let db = Connection::open(&path)?;
+        let table = if v == 1 { "session" } else { "session_v2" };
+        db.execute_batch(&format!("PRAGMA journal_mode=WAL;
+          CREATE TABLE {table}(id TEXT PRIMARY KEY, time_created INT, time_archived INT, version TEXT);
+          CREATE TABLE event(aggregate_id TEXT, seq INT, type TEXT, data TEXT);
+          CREATE TABLE session_message(session_id TEXT,id TEXT,seq INT,type TEXT,data TEXT);"))?;
+        let sid = format!("ses_{}", "a".repeat(26));
+        let foreign = format!("ses_{}", "b".repeat(26));
+        db.execute(
+            &format!("INSERT INTO {table} VALUES(?1,10,NULL,'{v}.1.0')"),
+            [&sid],
+        )?;
+        let add = |session: &str, seq: i64, n: i64, why: &str, done: bool| -> Result<()> {
+            let msg = format!("msg_{n:026}");
+            if v == 1 {
+                let mut data = json!({"sessionID":session,"info":{"role":"assistant","sessionID":session,
+                    "id":msg, "time":{"created":1},"finish":why, "modelID":"discard-me"}});
+                if done {
+                    data["info"]["time"]["completed"] = json!(2)
+                }
+                if why == "error" {
+                    data["info"].as_object_mut().unwrap().remove("finish");
+                    data["info"]["error"] =
+                        json!({"name":"APIError","data":{"message":"discard-me"}});
+                }
+                db.execute(
+                    "INSERT INTO event VALUES(?1,?2,'message.updated.1',?3)",
+                    rusqlite::params![session, seq, data.to_string()],
+                )?;
+            } else {
+                let data = json!({"time":{"created":2},"outcome":why,"content":"discard-me"});
+                let kind = if done { "idle" } else { "assistant" };
+                db.execute(
+                    "INSERT INTO session_message VALUES(?1,?2,?3,?4,?5)",
+                    rusqlite::params![session, msg, seq, kind, data.to_string()],
+                )?;
+            }
+            Ok(())
+        };
+        let success = if v == 1 { "stop" } else { "succeeded" };
+        add(&sid, 0, 1, success, true)?;
+        let turn = Turn {
+            harness: Harness::Opencode,
+            from_session: sid.clone(),
+            from_profile: None,
+            transcript: None,
+        };
+        let source = Source::Turn(turn.clone());
+        assert!(source.sqlite());
+        let mut cur = source.snapshot(&home, None)?;
+        let mut events = Events::new()?;
+        source.subscribe(&home, &cur, &mut events)?;
+        if v == 1 {
+            add(&sid, 1, 1, success, true)?;
+        }
+        add(&foreign, 22, 2, success, true)?;
+        add(&sid, 2, 3, "tool-calls", v == 1)?;
+        add(&sid, 3, 4, success, false)?;
+        ensure!(events.wait(Duration::from_secs(2))?);
+        assert!(!source.check(&home, &mut cur, 0, false)?);
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        add(&sid, 4, 4, success, true)?;
+        assert!(!source.check(&home, &mut cur, 0, false)?);
+        db.execute_batch("COMMIT")?;
+        // One ID can appear in more than one event on the same stream.
+        add(&sid, 5, 4, success, true)?;
+        add(&sid, 6, 5, if v == 1 { "error" } else { "failed" }, true)?;
+        assert!(source.check(&home, &mut cur, 0, false)?);
+        assert_eq!(cur.ending, Some(Ending::Completed));
+        assert!(source.check(&home, &mut cur, 0, false)?);
+        assert_eq!(cur.ending, Some(Ending::Failed));
+        assert!(!source.check(&home, &mut cur, 0, false)?);
+        assert!(!serde_json::to_string(&cur)?.contains("discard-me"));
+        let mut bad = turn.clone();
+        bad.from_session = "ses_../../missing".to_owned();
+        assert!(bad.snapshot(&home).is_err());
+        bad.from_session = foreign;
+        assert!(bad.snapshot(&home).is_err());
+        db.execute_batch(&format!("UPDATE {table} SET time_created=11"))?;
+        assert!(source.check(&home, &mut cur, 0, false).is_err());
+        db.execute_batch(&format!("UPDATE {table} SET time_archived=12"))?;
+        assert!(turn.snapshot(&home).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn codex_endings_preserve_gaps_and_ignore_copies() -> Result<()> {
     let d = tempfile::tempdir()?;
     let h = d.path();

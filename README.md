@@ -98,7 +98,7 @@ Installing the app enables a local history of up to 100 closures and rearms. Pau
 | Someone completes a manual step | [`handoff`](docs/handoff.md) | Observe a new public control in the original browser tab. Leave login, CAPTCHA and email confirmation to the person. |
 | There is no reliable return event | [`check-in`](docs/dashboard.md#ask-the-task-to-check-again) | Request a recheck from the dashboard without typing a message. The task still verifies the outcome. |
 | An email arrives, including Exchange | [`mail`, `mail-set`](docs/inboxes.md#outlook-and-exchange) | Use one account synced with Apple Mail. Handle physical folders and late Gmail labels. Outlook-only options have different limits. |
-| A local agent finishes its turn | `turn` | Observe a final record from a supported client without storing its reply text. |
+| A local agent finishes its turn | [`turn`, `turn-hook`](docs/turns.md) | Follow one Codex, Antigravity, Claude Code, Hermes, Grok Build or OpenCode session. Gemini CLI and Copilot CLI can send a native callback. |
 | A usage window reaches a threshold | [`codex-usage`, `agy-usage`](docs/recipes.md#usage-thresholds) | Use Codex thread samples or Antigravity CLI quota data. These sources never redeem a reset. |
 
 For indexed messages, choose `--per-message` for a separate generation per distinct message. The default groups a burst. Counters and alerts can combine or miss arrivals. Use `--until` to set a hard deadline in Unix seconds. A timeout on `await` or MCP leaves the watch intact.

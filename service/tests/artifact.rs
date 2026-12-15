@@ -259,7 +259,7 @@ fn stop_is_generation_bound_and_does_not_close_a_replacement() -> Result<()> {
     let (_service, anchor) = support::first(h, &["watch", "--target", "wait", "signal", "anchor"])?;
     let job = run(h, &["watch", "--target", "wait", "signal", "build"])?;
     let id = job["id"].as_str().unwrap();
-    for n in ["0", "2", "-1"] {
+    for n in ["0", "-1", "4294967296"] {
         assert!(
             run(
                 h,
@@ -276,6 +276,23 @@ fn stop_is_generation_bound_and_does_not_close_a_replacement() -> Result<()> {
             .is_err()
         );
     }
+    // Counts above one require a source with distinct events. An ordinary
+    // file can change several times during the same write.
+    assert!(
+        run(
+            h,
+            &[
+                "watch",
+                "--target",
+                "wait",
+                "--stop-after",
+                "2",
+                "file",
+                "other"
+            ]
+        )
+        .is_err()
+    );
     assert!(
         run(
             h,

@@ -92,7 +92,7 @@ agent-wake watch --target codex --stop-after 10 beeper \
 
 `--stop-after` enables single-message delivery for these sources. The limit starts at generation 1 and survives restarts. Confirm each event before running `rearm "$id" --generation "$gen"`. Keep the returned generation. The final match stops observation even before acknowledgement. Finish after handling it. A final `rearm` returns `finished` and discards any excess references. Check the original session for delivery. A queued turn can still be waiting for the client. A failed or uncertain delivery requires review.
 
-`arrival` also supports a limit of several files. For other sources use a limit of 1. For a human decision such as a supplier agreeing to a date, skip the numeric limit. Read the actual reply, then finish when the condition is satisfied. Stop any remaining watches dedicated solely to the same completed task. Keep unrelated work active.
+`arrival`, `log-line`, `turn` and generation-specific `signal` watches also support limits above one. Use a limit of 1 for sources without distinct events. For a human decision such as a supplier agreeing to a date, skip the numeric limit. Read the actual reply, then finish when the condition is satisfied. Stop any remaining watches dedicated solely to the same completed task. Keep unrelated work active.
 
 ## Wait for several events
 
@@ -304,7 +304,9 @@ agent-wake watch --target wait turn --harness claude --from-session "$other_id" 
 agent-wake watch --target wait turn --harness hermes --from-profile "$profile" --from-session "$sid"
 ```
 
-Choose a single existing local conversation. The accepted harnesses are `codex`, `agy`, `agy-app`, `agy-ide`, `hermes` and `claude`. Claude requires the exact project transcript under the user's home, ending in `projects/<project>/<session-id>.jsonl`. The index or transcript must already exist. Check the source right after registration if the turn may have finished during setup. Intermediate tool calls do not qualify. Review `ending` and the real result. A completed turn can still contain a refusal or a failed task.
+Choose a single existing local conversation. The accepted harnesses are `codex`, `agy`, `agy-app`, `agy-ide`, `hermes`, `claude`, `grok` and `opencode`. Claude requires the exact project transcript under the user's home, ending in `projects/<project>/<session-id>.jsonl`. The index or transcript must already exist. Check the source right after registration if the turn may have finished during setup. Intermediate tool calls do not qualify. Review `ending` and the real result. A completed turn can still contain a refusal or a failed task.
+
+See [agent turn examples](turns.md) for Grok Build, OpenCode, Gemini CLI and GitHub Copilot CLI. For a fixed number of turns, put `--stop-after` before `turn` or `signal`. Check one result per generation. A counted signal requires the producer to specify the current `--generation` each time.
 
 To chain clients, replace `--target wait` with the destination and an exact `--session`. Keep producer and consumer separate. Direct cycles are checked on registration and rearm. Avoid indirect feedback through custom scripts or chat replies. Only a previously authorized task may continue.
 

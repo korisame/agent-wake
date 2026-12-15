@@ -321,7 +321,7 @@ impl Source {
     pub fn sqlite(&self) -> bool {
         self.messages()
             || matches!(self, Self::AppAlert(_))
-            || matches!(self, Self::Turn(t) if t.harness == crate::turn::Harness::Hermes)
+            || matches!(self, Self::Turn(t) if matches!(t.harness, crate::turn::Harness::Hermes | crate::turn::Harness::Opencode))
     }
     pub fn app(&self) -> Option<App> {
         match self {

@@ -621,7 +621,14 @@ printf '{"conversation_id":"%s","status":"SUCCESS","response":"OK"}\n' "$2"
     )?;
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
     let result_file = home.join("output");
-    let reg = command(
+    // Install the subscription before the producer can publish. Give a
+    // loaded runner time to spawn the mock client without executing repeated
+    // CLI probes that compete with the service for the same state lock.
+    let pending = home.join("Library/Application Support/Agent Wake/pending");
+    run(&home, &["list"])?;
+    let mut changes = agent_wake::events::Events::new()?;
+    changes.watch(&pending)?;
+    let mut reg = command(
         &home,
         &[
             "watch",
@@ -638,11 +645,10 @@ printf '{"conversation_id":"%s","status":"SUCCESS","response":"OK"}\n' "$2"
     .current_dir(&proj)
     .stdout(Stdio::piped())
     .spawn()?;
-    let pending = home.join("Library/Application Support/Agent Wake/pending");
-    let started = Instant::now();
-    while !fs::read_dir(&pending).is_ok_and(|d| d.count() == 1) {
-        ensure!(started.elapsed() < Duration::from_secs(8), "timeout");
-        std::thread::sleep(Duration::from_millis(5));
+    if !changes.wait(Duration::from_secs(8))? {
+        let _ = reg.kill();
+        let _ = reg.wait();
+        anyhow::bail!("missing initial registration");
     }
     let _svc = start(&home)?;
     let arm = reg.wait_with_output()?;
@@ -683,23 +689,35 @@ printf '{"conversation_id":"%s","status":"SUCCESS","response":"OK"}\n' "$2"
     assert_eq!(run(&home, &["show", id])?, blocked);
     fs::rename(home.join("offline"), &proj)?;
     assert!(command(&home, &["recover", id]).output()?.status.success());
+    let bound = Duration::from_secs(20);
     let start = Instant::now();
     loop {
-        ensure!(start.elapsed() < Duration::from_secs(8), "missing rearm");
         let s = run(&home, &["show", id])?;
         if s["phase"] == "armed" && s["generation"] == 2 {
             assert_eq!(s["cursor"]["stamp"], blocked["cursor"]["stamp"]);
             assert_eq!(s["emitted"], false);
             break;
         }
-        std::thread::sleep(Duration::from_millis(30));
+        ensure!(
+            s["phase"] != "uncertain"
+                && s["phase"] != "failed"
+                && start.elapsed() < bound
+                && changes.wait(bound.saturating_sub(start.elapsed()))?,
+            "missing rearm: phase={} generation={} fault={} started={}",
+            s["phase"],
+            s["generation"],
+            s["fault"],
+            proj.join("calls").exists()
+        );
     }
     fs::write(&staging, b"second event")?;
     fs::rename(&staging, &result_file)?;
     let start = Instant::now();
     while pending.join(id).exists() {
-        ensure!(start.elapsed() < Duration::from_secs(8), "missing finish");
-        std::thread::sleep(Duration::from_millis(20));
+        ensure!(
+            start.elapsed() < bound && changes.wait(bound.saturating_sub(start.elapsed()))?,
+            "missing finish"
+        );
     }
     assert!(run(&home, &["show", id]).is_err());
     let paths = fs::read_to_string(proj.join("calls"))?;
