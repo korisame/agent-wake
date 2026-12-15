@@ -57,7 +57,7 @@ impl Store {
         }
         Ok(Self { home, root })
     }
-    pub(super) fn lock(&self, name: &str) -> Result<Guard> {
+    fn lock_file(&self, name: &str) -> Result<File> {
         let f = File::options()
             .create(true)
             .append(true)
@@ -72,6 +72,18 @@ impl Store {
                 && m.mode() & 0o022 == 0,
             "unsafe lock"
         );
+        Ok(f)
+    }
+    pub(super) fn try_lock(&self, name: &str) -> Result<Option<Guard>> {
+        let file = self.lock_file(name)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Guard(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub(super) fn lock(&self, name: &str) -> Result<Guard> {
+        let f = self.lock_file(name)?;
         if name == "service.lock" {
             f.try_lock()?
         } else {
@@ -385,7 +397,7 @@ impl Store {
         id: &str,
         generation: Option<u32>,
         action: dashboard::Action,
-    ) -> Result<()> {
+    ) -> Result<Option<Job>> {
         uuid(id)?;
         match self.get(id) {
             Ok(j) => {
@@ -397,12 +409,14 @@ impl Store {
                 if j.phase == Phase::Dispatching {
                     eprintln!("dispatch already started, removal cannot recall a turn")
                 }
-                return self.retire(&j, action);
+                self.retire(&j, action)?;
+                return Ok(Some(j));
             }
             Err(error) if generation.is_some() => return Err(error),
             Err(_) => {}
         }
-        self.remove(id)
+        self.remove(id)?;
+        Ok(None)
     }
     // Caller holds state.lock and has checked the expected generation.
     pub(super) fn rearm(&self, j: &mut Job) -> Result<Rearm> {
@@ -442,7 +456,7 @@ impl Store {
             "not rearmable"
         );
         ensure!(j.until.is_none_or(|t| t > now()), "expired");
-        if !matches!(j.phase, Phase::Queued | Phase::Resumed) || now() >= j.changed + 900 {
+        if !j.awaiting_review() || now() >= j.changed + 900 {
             j.reader = None;
         }
         let active = self.jobs(true)?;
@@ -475,6 +489,7 @@ impl Store {
         j.attempts = 0;
         j.fault = None;
         j.runtime.failures = 0;
+        j.runtime.codex_submission = None;
         if let Some(delivery) = &mut j.delivery
             && delivery.next_message(&mut j.cursor)
         {

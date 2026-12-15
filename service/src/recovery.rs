@@ -10,6 +10,8 @@ pub(crate) struct Runtime {
     pub failures: u8,
     pub bridge: bool,
     pub unfiltered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_submission: Option<String>,
 }
 pub fn alive(j: &Job, events: &Events) -> bool {
     let (Some(pid), Some(start)) = (j.reader, j.runtime.birth) else {

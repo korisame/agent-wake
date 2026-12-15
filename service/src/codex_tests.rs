@@ -1,6 +1,6 @@
 use super::*;
 
-fn job() -> Job {
+pub(super) fn job() -> Job {
     Job {
         id: Uuid::new_v4().to_string(),
         session: Uuid::new_v4().to_string(),

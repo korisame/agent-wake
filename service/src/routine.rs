@@ -88,8 +88,7 @@ pub fn edit(store: &Store, opts: Options) -> Result<()> {
         "use a recurring direct Mail watch without counting"
     );
     ensure!(
-        ((before.phase == Phase::Armed && !before.emitted)
-            || matches!(before.phase, Phase::Queued | Phase::Resumed))
+        ((before.phase == Phase::Armed && !before.emitted) || before.awaiting_review())
             && before.until.is_none_or(|t| t > now()),
         "verify the active watch first"
     );

@@ -60,14 +60,11 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         // While the event is being evaluated, watch only the control files.
         if j.emitted
             && j.target != Target::Wait
-            && matches!(
-                j.phase,
-                Phase::Starting | Phase::Armed | Phase::Queued | Phase::Resumed
-            )
+            && (matches!(j.phase, Phase::Starting | Phase::Armed) || j.awaiting_review())
         {
             let remaining = until.min(j.changed + 900) - time;
             if remaining <= 0 {
-                if matches!(j.phase, Phase::Queued | Phase::Resumed) {
+                if j.awaiting_review() {
                     notify_issue();
                 }
                 return Ok(());

@@ -396,3 +396,130 @@ fn codex_same_session_rearm_during_cold_turn() -> Result<()> {
     worker.join().expect("model thread panicked")?;
     Ok(())
 }
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn persistent_turn_waits_and_late_acknowledgement() -> Result<()> {
+    let (_tmp, h, cli, listener) = fixture()?;
+    let (requests, model) = mpsc::channel();
+    let worker = thread::spawn(move || -> Result<()> {
+        for _ in 0..3 {
+            let (s, _) = listener.accept()?;
+            let payload = request(&s)?;
+            requests.send((s, payload))?;
+        }
+        Ok(())
+    });
+    let recv = |expected: &str| -> Result<TcpStream> {
+        let (s, body) = model.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "unexpected queued input");
+        Ok(s)
+    };
+    let child = thread::spawn({
+        let (h, cli) = (h.clone(), cli.clone());
+        move || seed(&h, &cli)
+    });
+    reply(recv("LOCAL_SEED")?)?;
+    let tid = child.join().expect("seed thread panicked")?;
+    let socket = h.join(".codex/probe.sock");
+    let url = format!("unix://{}", socket.display());
+    let _owner = Running(
+        command(&h, &cli)
+            .args(["app-server", "--listen", &url])
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    wait_until(|| socket.exists())?;
+    let queue = |text: &str| {
+        checked(command(&h, &cli).args([
+            "queue",
+            "--remote",
+            &url,
+            "--thread",
+            &tid,
+            "--message",
+            text,
+            "--resume",
+        ]))
+    };
+    queue("LOCAL_OWNER")?;
+    let active = recv("LOCAL_OWNER")?;
+    let root = h.join("Library/Application Support/Agent Wake");
+    let (id, mut service) = arm(&h, &tid, "persistent")?;
+    let op = |name: &str, n: u32| {
+        let mut cmd = command(&h, Path::new(AW));
+        cmd.env("CODEX_THREAD_ID", &tid)
+            .args([name, &id, "--generation", &n.to_string()]);
+        cmd
+    };
+    let rearm = |n| -> Result<Running> {
+        let cmd = op("rearm", n).stdout(Stdio::piped()).spawn()?;
+        wait_until(|| root.join("pending").join(&id).exists())?;
+        let next = Running(command(&h, Path::new(AW)).arg("serve").spawn()?);
+        let out = cmd.wait_with_output()?;
+        ensure!(out.status.success(), "rearm failed");
+        let state: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(state["state"], "armed");
+        assert_eq!(state["generation"], n + 1);
+        Ok(next)
+    };
+    // Keep the same desktop writer busy across a burst of deliveries.
+    for n in 1..=40 {
+        let wait = op("await", n)
+            .args(["--timeout", "8"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        wait_until(|| {
+            fs::read_dir(&root).is_ok_and(|mut files| {
+                files.any(|entry| {
+                    entry.is_ok_and(|f| f.file_name().to_string_lossy().starts_with("await-"))
+                })
+            })
+        })?;
+        checked(&mut op("emit", n))?;
+        let out = wait.wait_with_output()?;
+        ensure!(out.status.success(), "active turn missed signal");
+        let state: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(state["state"], "matched");
+        assert_eq!(state["generation"], n);
+        ensure!(service.0.wait()?.success());
+        service = rearm(n)?;
+    }
+    // Timeouts withdraw the claim. Both a late rearm and a late finish
+    // remove only their pending submission, leaving a real message intact.
+    assert!(
+        !op("await", 41)
+            .args(["--timeout", "1"])
+            .output()?
+            .status
+            .success()
+    );
+    for n in [41, 42] {
+        checked(&mut op("emit", n))?;
+        // Observe from outside the target session so this assertion does
+        // not itself take ownership while the adapter is starting.
+        let out = checked(
+            op("await", n)
+                .env_remove("CODEX_THREAD_ID")
+                .args(["--timeout", "10"]),
+        )?;
+        let state: Value = serde_json::from_slice(&out)?;
+        assert_eq!(state["state"], "queued");
+        ensure!(service.0.wait()?.success());
+        if n == 41 {
+            service = rearm(n)?;
+        } else {
+            queue("KEEP_USER_INPUT")?;
+            checked(&mut op("finish", n))?;
+        }
+    }
+    reply(active)?;
+    let (s, body) = model.recv_timeout(Duration::from_secs(12))?;
+    ensure!(
+        body.contains("KEEP_USER_INPUT") && !body.contains("FIXTURE_SKILL_ONLY"),
+        "stale skill or missing user message"
+    );
+    reply(s)?;
+    worker.join().expect("model thread panicked")?;
+    Ok(())
+}

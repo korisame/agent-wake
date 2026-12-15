@@ -415,6 +415,11 @@ impl Job {
             )
     }
 
+    fn awaiting_review(&self) -> bool {
+        matches!(self.phase, Phase::Queued | Phase::Resumed)
+            || (self.target == Target::Codex && self.phase == Phase::Matched)
+    }
+
     fn mark_emitted(&mut self, ending: Option<agent_wake::turn::Ending>) -> Result<()> {
         ensure!(self.phase.active(), "inactive watch");
         self.emitted = true;
@@ -747,6 +752,10 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
                 return s.rearm(&mut j).map(|_| ());
             }
             Outcome::Rearm => Phase::Expired,
+            Outcome::CodexQueued(id) => {
+                j.runtime.codex_submission = Some(id);
+                Phase::Queued
+            }
             Outcome::State(phase) => phase,
         };
         if stale {
@@ -1147,7 +1156,7 @@ fn main() -> Result<()> {
                     "delivery limit not reached"
                 );
             }
-            let j = store.wait(&id, timeout, false, generation)?;
+            let j = codex::wait(&store, &id, timeout, generation)?;
             if j.stalled_counter() {
                 summary(&j)?;
                 bail!("rotating counter stalled, result retained for review")
@@ -1249,6 +1258,7 @@ fn main() -> Result<()> {
         } => {
             let _guard = store.lock("state.lock")?;
             uuid(&id)?;
+            let mut prior = None;
             let state =
                 if store.path(&id, true).try_exists()? || store.path(&id, false).try_exists()? {
                     if pending_only {
@@ -1262,12 +1272,16 @@ fn main() -> Result<()> {
                         );
                         store.retire(&job, dashboard::Action::Stopped)?;
                     } else {
-                        store.close(&id, Some(generation), dashboard::Action::Stopped)?;
+                        prior = store.close(&id, Some(generation), dashboard::Action::Stopped)?;
                     }
                     "stopped"
                 } else {
                     "absent"
                 };
+            drop(_guard);
+            if let Some(job) = prior {
+                codex::acknowledge(&store, &job, Some(generation));
+            }
             output!(
                 "{}",
                 serde_json::json!({"id":id,"generation":generation,"state":state})
@@ -1275,12 +1289,20 @@ fn main() -> Result<()> {
         }
         Action::Cancel { id, generation } => {
             let _guard = store.lock("state.lock")?;
-            store.close(&id, generation, dashboard::Action::Stopped)?;
+            let prior = store.close(&id, generation, dashboard::Action::Stopped)?;
+            drop(_guard);
+            if let Some(job) = prior {
+                codex::acknowledge(&store, &job, generation);
+            }
             output!("removed {id}");
         }
         Action::Finish { id, generation } => {
             let _guard = store.lock("state.lock")?;
-            store.close(&id, generation, dashboard::Action::Finished)?;
+            let prior = store.close(&id, generation, dashboard::Action::Finished)?;
+            drop(_guard);
+            if let Some(job) = prior {
+                codex::acknowledge(&store, &job, generation);
+            }
             output!("removed {id}");
         }
         Action::Rearm {
@@ -1312,7 +1334,13 @@ fn main() -> Result<()> {
                 if let Some(count) = reviewed_count {
                     j.apply_reviewed_count(count)?;
                 }
-                if let store::Rearm::Finished = store.rearm(&mut j)? {
+                let prior = (j.phase == Phase::Queued).then(|| j.clone());
+                let result = store.rearm(&mut j)?;
+                drop(_guard);
+                if let Some(job) = prior {
+                    codex::acknowledge(&store, &job, generation);
+                }
+                if let store::Rearm::Finished = result {
                     output!(
                         "{}",
                         serde_json::json!({"id":id,"generation":j.generation,"state":"finished","stop_after":j.stop_after})

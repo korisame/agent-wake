@@ -83,7 +83,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     }
     let unattended = results
         .iter()
-        .filter(|j| matches!(j.phase, Phase::Queued | Phase::Resumed) && j.changed < now() - 900)
+        .filter(|j| j.awaiting_review() && j.changed < now() - 900)
         .count();
     let stalled = results.iter().filter(|j| j.stalled_counter()).count();
     let attention = results

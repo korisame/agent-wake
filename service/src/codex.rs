@@ -3,6 +3,10 @@ use crate::{codex_rpc::Rpc, *};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "codex_foreground.rs"]
+mod foreground;
+pub(super) use foreground::{acknowledge, wait};
+
 const SKILL: &str = "agent-wake";
 const MARKER: &str = "<!-- agent-wake:skill-event-v1 -->";
 
@@ -88,7 +92,9 @@ fn queue_confirmed(msg: &Value, request: &Value) -> bool {
     let q = &msg["result"]["queuedSubmission"];
     msg["id"] == 3
         && msg["error"].is_null()
-        && q["id"].as_str().is_some_and(|s| !s.is_empty())
+        && q["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256)
         && q["clientUserMessageId"] == request["params"]["clientUserMessageId"]
         && q["input"] == request["params"]["input"]
 }
@@ -181,21 +187,29 @@ fn prepare(store: &Store, job: &Job) -> Result<(Rpc, Route, Value)> {
     current_dispatch(store, job)?;
     Ok((rpc, route, request))
 }
-pub(super) fn send(home: &Path, job: &Job) -> Result<Phase> {
+pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
+    use dispatch::Outcome::{CodexQueued, State};
     let store = Store::new(home.to_owned())?;
+    if foreground::deliver(&store, job)? {
+        return Ok(State(Phase::Matched));
+    }
     // Declare this before the RPC. Reverse drop order guarantees EOF and
     // process exit before another local writer can resume this session.
     let Ok(_writer) = writer_gate(&store, &job.session) else {
-        return Ok(Phase::NeedsHost);
+        return Ok(State(Phase::NeedsHost));
     };
     if job.until.is_some_and(|until| until <= now()) {
-        return Ok(Phase::Expired);
+        return Ok(State(Phase::Expired));
     }
     let Ok((mut rpc, route, request)) = prepare(&store, job) else {
-        return Ok(Phase::NeedsHost);
+        return Ok(State(Phase::NeedsHost));
     };
     if job.until.is_some_and(|until| until <= now()) {
-        return Ok(Phase::Expired);
+        return Ok(State(Phase::Expired));
+    }
+    // A local consumer may have arrived during resume or writer contention.
+    if foreground::deliver(&store, job)? {
+        return Ok(State(Phase::Matched));
     }
     if route == Route::Tool {
         rpc.allow_turn()
@@ -208,11 +222,14 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<Phase> {
             queue_confirmed(&response, &request),
             "unverified Codex queue"
         );
-        return Ok(Phase::Queued);
+        let id = response["result"]["queuedSubmission"]["id"]
+            .as_str()
+            .context("missing submission")?;
+        return Ok(CodexQueued(id.to_owned()));
     }
     let mut receipt = Receipt::default();
     while !receipt.observe(&rpc.read()?, job)? {}
-    Ok(Phase::Resumed)
+    Ok(State(Phase::Resumed))
 }
 
 fn selected_ticket(turn: &Value, path: &Path) -> Result<String> {

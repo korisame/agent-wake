@@ -74,16 +74,17 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
     }
     Ok(())
 }
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     State(Phase),
+    CodexQueued(String),
     Rearm,
     Finish,
 }
 pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
     validate(home, job)?;
     match job.target {
-        Target::Codex => return Ok(Outcome::State(codex::send(home, job)?)),
+        Target::Codex => return codex::send(home, job),
         Target::Hermes => return Ok(Outcome::State(hermes::send(home, job)?)),
         Target::Wait => bail!("a local wait cannot dispatch"),
         Target::Agy => (),
