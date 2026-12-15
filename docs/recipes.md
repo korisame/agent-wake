@@ -13,6 +13,8 @@ agent-wake listen --timeout 600 artifact "$output" --bytes "$expected_size"
 
 The first command checks access and establishes a disposable baseline. `checked` says nothing about completion. The second waits for a new, stable file. Expect one line of JSON. A match returns exit code 0, a timeout returns 124 and an invalid or inaccessible source returns an error. The default is 300 seconds, with a maximum of 86400. Use `--ready` to print a separate `listening` line after subscription. A match detected on the first check can return immediately.
 
+If an app starts a foreground wait, it can pass `--parent-pid` with **its own PID** before the source. Agent Wake checks the direct parent at startup and subscribes to its exit. An idle wait ends with an error if the caller disappears. Pass the PID of the actual launcher. A shell wrapper or pipeline can change the parent. The dashboard uses this guard for [temporary file waits](dashboard.md#wait-for-a-download-or-export).
+
 Start the producer only after registration. Use `watch` with a deadline if the producer can outlive the caller, the machine may restart or more than one program needs the result. The `signal`, `check-in` and `agy-usage` sources require a saved watch. Foreground waits need direct access in the current host. The optional Mail Reader works on registered watches.
 
 On macOS, a workflow can also run an existing [Shortcut from a shell](https://support.apple.com/en-gb/guide/shortcuts-mac/-apd455c82f02/mac) and report its exit status. Check that the Shortcut itself waits for its work to finish. If it just opens an app, wait for the resulting file instead.

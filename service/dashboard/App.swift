@@ -1,7 +1,7 @@
 import AppKit
 
 @main
-final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     private static let showMenu = "showInMenuBar"
     private let preferences = UserDefaults.standard
     private lazy var launch = DashboardLaunch(arguments:CommandLine.arguments,
@@ -13,6 +13,9 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private var failed = false
     private var updated: Int64?
     private var changing = false
+    private var fileWait: FolderWait?
+    private var fileStatus: FolderStatus?
+    private var detectedFile: URL?
     private var review: Timer?
     private var showNames: Bool {
         NamePrivacy.visible(hidden:preferences.object(forKey:NamePrivacy.key) as? Bool, window:panel != nil)
@@ -49,6 +52,7 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         return false
     }
     func applicationWillTerminate(_ notification: Notification) {
+        fileWait?.cancel()
         review?.invalidate()
         monitor.stop()
         NotificationCenter.default.removeObserver(self)
@@ -81,6 +85,12 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             panel.onSettings = { [weak self] button in self?.settings(button) }
             panel.onStop = { [weak self] watch in self?.confirmStop(watch) }
             panel.onCheckIn = { [weak self] watch in self?.confirmCheckIn(watch) }
+            panel.onNewFile = { [weak self] in self?.chooseFolder() }
+            panel.fileBanner.onAction = { [weak self] in self?.stopOrDismiss() }
+            panel.fileBanner.onReveal = { [weak self] in
+                if let file = self?.detectedFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            }
+            panel.showFileWait(fileStatus)
             self.panel = panel
             self.window = window
             render()
@@ -139,11 +149,15 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         guard let button = status?.button else { return }
         let attention = snapshot?.watches(.attention,now:CalendarText.now).count ?? 0
         let warning = failed || attention > 0 || (snapshot?.quarantined ?? 0) > 0 || snapshot?.history == "unavailable"
-        let summary = failed ? L("Stato non verificato","Status unavailable") :
+            || fileStatus?.tone == .orange
+        let count = (snapshot?.active.count ?? 0) + (fileStatus?.pending == true ? 1 : 0)
+        var summary = failed ? L("Stato non verificato","Status unavailable") :
             snapshot == nil ? L("Caricamento…","Loading…") :
-            L("\(snapshot?.active.count ?? 0) attive · \(attention) da verificare",
-              "\(snapshot?.active.count ?? 0) active · \(attention) need review")
-        let image = NSImage(systemSymbolName:warning ? "exclamationmark.circle" : "waveform.path.ecg",
+            L("\(count) attive · \(attention) da verificare",
+              "\(count) active · \(attention) need review")
+        if let fileStatus { summary += "  ·  \(fileStatus.label)" }
+        let symbol = fileStatus?.phase == .ready ? "checkmark.circle.fill" : "waveform.path.ecg"
+        let image = NSImage(systemSymbolName:warning ? "exclamationmark.circle" : symbol,
                             accessibilityDescription:"Agent Wake")
         image?.isTemplate = true
         button.image = image
@@ -196,11 +210,17 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             menu.addItem(item(failed ? L("Stato non verificato","Status unavailable") : L("Caricamento…","Loading…"),nil))
         } else if let snapshot {
             for page in Page.allCases {
-                let count = snapshot.watches(page,now:CalendarText.now).count
+                let count = snapshot.watches(page,now:CalendarText.now).count +
+                    (page == .active && fileStatus?.pending == true ? 1 : 0)
                 menu.addItem(pageItem(page,title:"\(page.title)    \(count)"))
             }
         }
         menu.addItem(.separator())
+        if let fileStatus {
+            menu.addItem(pageItem(.active,title:"\(L("File","File"))  ·  \(fileStatus.label)"))
+        } else {
+            menu.addItem(item(L("Attendi un file…","Wait for a file…"),#selector(chooseFolder)))
+        }
         menu.addItem(pageItem(.active,title:L("Apri Agent Wake","Open Agent Wake")))
         menu.addItem(item(L("Nascondi icona e apri finestra","Hide icon and show window"),#selector(hideMenu)))
         menu.addItem(quitItem)
@@ -213,6 +233,83 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     @objc private func hideMenu() { present(); setMenu(false); NSApp.activate() }
     @objc private func find() { panel?.focusSearch() }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    func validateMenuItem(_ menuItem:NSMenuItem) -> Bool {
+        menuItem.action != #selector(chooseFolder) || (fileStatus == nil && window?.attachedSheet == nil)
+    }
+
+    @objc private func chooseFolder() {
+        if window == nil { present(); NSApp.activate() }
+        guard let window, window.attachedSheet == nil, fileStatus == nil else { return }
+        let chooser = NSOpenPanel()
+        let options = FolderOptions()
+        chooser.canChooseDirectories = true
+        chooser.canChooseFiles = false
+        chooser.allowsMultipleSelection = false
+        chooser.canCreateDirectories = false
+        chooser.resolvesAliases = false
+        chooser.accessoryView = options
+        chooser.isAccessoryViewDisclosed = true
+        chooser.prompt = L("Avvia attesa","Start watch")
+        chooser.message = L("Scegli la cartella del prossimo file. Prima di scaricarlo, aspetta «In ascolto». Uscire dalla dashboard ferma questa attesa.",
+            "Choose a folder for the next file. Wait for “Listening” before downloading. Quitting the dashboard stops this watch.")
+        chooser.beginSheetModal(for:window) { [weak self] reply in
+            guard let self, reply == .OK, let url = chooser.url else { return }
+            guard let request = options.request(url) else {
+                let alert = NSAlert()
+                alert.messageText = L("Scegli una cartella e un’estensione valida","Choose a folder and a valid extension")
+                alert.informativeText = L("Usa l’estensione finale, ad esempio pdf o csv.","Use the final file extension, such as pdf or csv.")
+                alert.beginSheetModal(for:window)
+                return
+            }
+            self.watchFile(request)
+        }
+    }
+
+    private func watchFile(_ request: FolderRequest) {
+        guard fileStatus == nil else { return }
+        let wait = FolderWait(cli:DashboardCLI(home:FileManager.default.homeDirectoryForCurrentUser),request:request)
+        fileWait = wait
+        let kind = request.kind
+        let seconds = Int64(request.seconds)
+        fileChanged(FolderStatus(kind:kind,phase:.starting))
+        wait.start { [weak self,weak wait] update in
+            guard let self, let wait, self.fileWait === wait else { return }
+            if case .listening = update {
+                self.fileChanged(FolderStatus(kind:kind,phase:.listening,until:CalendarText.now+seconds))
+                return
+            }
+            self.fileWait = nil
+            switch update {
+            case .ready(let url):
+                self.detectedFile = url
+                self.fileChanged(FolderStatus(kind:kind,phase:.ready))
+            case .failed: self.fileChanged(FolderStatus(kind:kind,phase:.failed))
+            case .timeout: self.fileChanged(FolderStatus(kind:kind,phase:.timeout))
+            case .stopped: self.fileChanged(nil)
+            case .listening: break
+            }
+        }
+    }
+
+    private func fileChanged(_ value: FolderStatus?) {
+        if value == nil { detectedFile = nil }
+        fileStatus = value
+        panel?.dismissDetail()
+        panel?.showFileWait(value)
+        let complete = value?.phase == .ready
+        NSApp.dockTile.badgeLabel = complete ? "✓" : nil
+        if complete && !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+        render()
+    }
+
+    private func stopOrDismiss() {
+        guard let state = fileStatus else { return }
+        if let fileWait {
+            fileChanged(FolderStatus(kind:state.kind,phase:.stopping))
+            fileWait.cancel()
+        } else { fileChanged(nil) }
+    }
 
     private func settings(_ sender: NSButton) {
         let menu = NSMenu()
@@ -307,6 +404,8 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         app.addItem(.separator())
         app.addItem(withTitle:L("Nascondi Agent Wake","Hide Agent Wake"),action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         app.addItem(quitItem)
+        let files = group(L("File","File"))
+        files.addItem(item(L("Attendi un file…","Wait for a file…"),#selector(chooseFolder),"n"))
         let edit = group(L("Modifica","Edit"))
         for (name,selector,key) in [(L("Taglia","Cut"),#selector(NSText.cut(_:)),"x"),
             (L("Copia","Copy"),#selector(NSText.copy(_:)),"c"),

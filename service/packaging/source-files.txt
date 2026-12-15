@@ -29,6 +29,7 @@ service/Cargo.toml
 service/README.md
 service/dashboard/App.swift
 service/dashboard/Dashboard.swift
+service/dashboard/Folder.swift
 service/dashboard/List.swift
 service/dashboard/Model.swift
 service/dashboard/Monitor.swift

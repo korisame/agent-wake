@@ -44,6 +44,8 @@ Nella finestra puoi vedere le attese attive, quelle da verificare e la cronologi
 
 Per avviare direttamente la sola icona, ad app chiusa usa `open -g "$HOME/Applications/Agent Wake.app" --args --menu-bar`. Puoi aprire la finestra dal menu. Questa scelta vale fino all’uscita e mantiene l’impostazione salvata.
 
+Per un download o un’esportazione premi **⌘N**, scegli una cartella dedicata, l’estensione finale e il limite di tempo. Avvia il download quando compare **In ascolto**. L’attesa termina al primo file nuovo e non vuoto che resta invariato per 1,5 secondi. Con **Mostra nel Finder** puoi selezionarlo e verificare il risultato. Una pausa nella scrittura può sembrare una conclusione. Questa attesa è temporanea, resta fuori dalla cronologia e termina anche se esci dalla dashboard. Con l’icona attiva puoi chiudere la finestra senza interromperla.
+
 Puoi fermare una singola attesa ancora pendente dalla sua scheda. Il comando richiede conferma e controlla la generazione. Se nel frattempo arriva un risultato o parte una consegna, lo preserva.
 
 La prima installazione attiva un archivio locale degli ultimi 100 eventi di chiusura e riarmo. Il menu delle opzioni consente di sospendere o svuotare l’archivio. Le operazioni sulla cronologia lasciano intatte le attese e gli esiti ancora da gestire. Per rimuovere la sola app, esci e usa `sh packaging/dashboard.sh uninstall`. Non occorre concedere alla dashboard l’accesso ai messaggi.

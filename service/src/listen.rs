@@ -21,6 +21,9 @@ pub(super) struct Options {
     /// Print a separate JSON line once subscribed, for a coordinated producer.
     #[arg(long)]
     ready: bool,
+    /// Stop without a match if the direct parent with this PID exits.
+    #[arg(long, value_parser=clap::value_parser!(u32).range(2..=2147483647))]
+    parent_pid: Option<u32>,
     /// Include the matched filename in local JSON. For arrival only.
     #[arg(long)]
     include_path: bool,
@@ -101,14 +104,32 @@ pub(super) fn run(home: &Path, options: Options) -> Result<i32> {
     Ok(if outcome? { 0 } else { 124 })
 }
 
+// getppid changes when a process is reparented. A caller must pass its own
+// PID so an early exit cannot accidentally turn launchd into the owner.
+fn parent_alive(parent: Option<u32>) -> Result<()> {
+    if let Some(pid) = parent {
+        // SAFETY: getppid has no preconditions.
+        ensure!(
+            unsafe { libc::getppid() } as u32 == pid,
+            "caller exited or wrong parent"
+        );
+    }
+    Ok(())
+}
+
 fn wait(home: &Path, options: Options) -> Result<bool> {
     let Options {
         timeout,
+        parent_pid,
         mut source,
         after,
         mut ready,
         include_path,
     } = options;
+    parent_alive(parent_pid)?;
+    if let Some(pid) = parent_pid {
+        agent_wake::process::birth(pid)?;
+    }
     ensure!(
         !include_path || matches!(source, Source::Arrival(_)),
         "--include-path requires arrival"
@@ -128,6 +149,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
     let since = if after.is_some() { 0 } else { now() - 2 };
     let lease = source.app().map(|a| a.acquire(home)).transpose()?;
     let mut cursor = bind(&mut source, home, after, false)?;
+    parent_alive(parent_pid)?;
     if interrupted() {
         return Ok(false);
     }
@@ -155,6 +177,11 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         for n in INTERRUPTS {
             ev.cancellation(n)?
         }
+        if let Some(pid) = parent_pid {
+            parent_alive(parent_pid)?;
+            ev.process(pid as usize)?;
+            parent_alive(parent_pid)?;
+        }
         if interrupted() {
             return Ok(false);
         }
@@ -179,6 +206,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
                 source.subscribe(home, &cursor, &mut ev)?;
                 if matches!(source, Source::Artifact { .. }) {
                     candidates.artifact(("foreground", 1), home, &source, &mut cursor, || {
+                        parent_alive(parent_pid)?;
                         Ok(interrupted() || Instant::now() >= deadline)
                     })?
                 } else {
@@ -189,6 +217,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         if interrupted() {
             return Ok(false);
         }
+        parent_alive(parent_pid)?;
         if Instant::now() >= deadline {
             break;
         }
@@ -220,6 +249,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
             );
         }
     }
+    parent_alive(parent_pid)?;
     if !interrupted() {
         report(&source, "timeout", &cursor, false)?;
     }

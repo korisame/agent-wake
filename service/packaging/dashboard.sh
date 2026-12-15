@@ -41,6 +41,7 @@ cli_ready() {
   [ "$(sed -n '1p' "$root/install.sha256")" = "$(shasum -a 256 "$cli")" ] || die 'Modified CLI'
   [ ! -e "$root/.maintenance" ] || die 'Wait for service maintenance'
   "$cli" dashboard --help >/dev/null || die 'Install an Agent Wake CLI with dashboard support'
+  "$cli" listen --help | grep -q -- '--parent-pid' || die 'Update the CLI before installing the dashboard'
 }
 
 # Check the complete layout, not just a bundle identifier or the executable.

@@ -43,6 +43,18 @@ open -g "$HOME/Applications/Agent Wake.app" --args --menu-bar
 
 Choose a section from the icon or open the app normally to show the window. This launch option applies to that session and leaves the saved switch unchanged. The menu shows counts only. Quit the dashboard from its menu when you finish.
 
+### Wait for a download or export
+
+After installation you can try a temporary wait without a terminal, account or model.
+
+1. Choose **File → Wait for a file…** (⌘N) or use the folder button. Select a small local folder, a final extension such as `pdf` or `csv`, and a time limit. The default is one hour. You can type an extension.
+2. Wait for **Listening** in the banner before starting the download or export. The first new, nonempty matching file that stays unchanged for 1.5 seconds ends the wait. Existing files and subfolders are ignored. Prefer a dedicated folder when other downloads might match.
+3. Check the result. **Show in Finder** selects the path without opening the file. A pause between writes can look like a complete file, and the path may have changed since detection. Verify the file before you use it. For strict size and checksum checks, use an [artifact watch](recipes.md#an-export-or-download).
+
+The app shows one temporary wait above the saved list. The Dock and optional menu bar indicate a result. Other warnings take priority in the menu bar. **Stop** cancels the wait without interrupting any transfer. If the menu bar icon is enabled, closing the window keeps listening. Quitting the dashboard always ends this temporary wait. Use a [saved arrival watch](recipes.md#an-unknown-filename) to survive logout or resume an agent.
+
+The app runs one local `listen` process while waiting. The dashboard counts this wait as active until it ends. It never appears in the CLI's saved list or Agent Wake history. The folder and extension are visible to programs that can inspect its arguments. The matched path stays in memory until you dismiss the result or quit. The menu shows status only. macOS may remember folders selected in its standard chooser.
+
 ### Ask the task to check again
 
 If a person is working in another app or on a phone and there is no reliable return event, register a separate, one-time check-in. Prefer [automatic return](handoff.md) when the page has a reliable public control. Choose exactly one route.

@@ -180,6 +180,79 @@ enum DashboardTests {
         print("Generation-bound stop and confirmation passed")
     }
 
+    private static func files(home: URL) throws {
+        let cli = DashboardCLI(home:home)
+        let before = try cli.load(names:false)
+        let folder = home.appendingPathComponent("Local drop 📁",isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        for kind in [".", "part", "icloud", "x/y", "$HOME", "too-long-extension", "csv pdf", "İ", "✨"] {
+            require(FolderRequest(folder:folder,kind:kind,seconds:60) == nil,"unsafe extension")
+        }
+        require(FolderRequest(folder:folder,kind:"pdf",seconds:86401) == nil,"unbounded wait")
+        let request = FolderRequest(folder:folder,kind:" .PDF ",seconds:12)!
+        require(request.kind == "pdf","case insensitive extension")
+        let previous = folder.appendingPathComponent("Previous.pdf")
+        try Data("old".utf8).write(to:previous)
+        var events: [FolderWait.Result] = []
+        func expect(_ result: FolderWait.Result, count: Int, line: Int = #line) throws {
+            let limit = Date().addingTimeInterval(8)
+            while events.count < count && limit.timeIntervalSinceNow > 0 {
+                RunLoop.current.run(until:Date().addingTimeInterval(0.025))
+            }
+            let matches: Bool
+            if case .ready(let expected) = result, case .ready(let file)? = events.last {
+                // Compare names as Unicode, not as a percent-encoded string.
+                matches = file.path == expected.path && FileManager.default.fileExists(atPath:file.path)
+            } else {
+                matches = events.last == result
+            }
+            guard events.count == count, matches else {
+                FileHandle.standardError.write(Data("File wait at line \(line) received \(events.count) of \(count) updates.\n".utf8))
+                throw DashboardError.failed
+            }
+        }
+        let reader = FolderWait(cli:cli,request:request)
+        defer { reader.cancel() }
+        reader.start { events.append($0) }
+        reader.start { _ in fatalError("duplicate reader") }
+        try expect(.listening,count:1)
+        let partial = folder.appendingPathComponent("Data.pdf.download")
+        try Data("new".utf8).write(to:partial)
+        try Data("ignore".utf8).write(to:folder.appendingPathComponent("Data.csv"))
+        RunLoop.current.run(until:Date().addingTimeInterval(1.6))
+        require(events == [.listening],"temporary file or wrong format matched")
+        let final = folder.appendingPathComponent("Résumé.Pdf")
+        let start = Date()
+        try FileManager.default.moveItem(at:partial,to:final)
+        try expect(.ready(folder.resolvingSymlinksInPath().appendingPathComponent(final.lastPathComponent,isDirectory:false)),count:2)
+        require(Date().timeIntervalSince(start) > 1.4,"file readiness was premature")
+        events.removeAll()
+        let stop = FolderWait(cli:cli,request:request)
+        stop.start { events.append($0) }
+        try expect(.listening,count:1)
+        stop.cancel()
+        stop.cancel()
+        try expect(.stopped,count:2)
+        events.removeAll()
+        let early = FolderWait(cli:cli,request:request)
+        early.start { events.append($0) }
+        early.cancel()
+        try expect(.stopped,count:1)
+        events.removeAll()
+        let limit = FolderWait(cli:cli,request:FolderRequest(folder:folder,kind:"pdf",seconds:1)!)
+        limit.start { events.append($0) }
+        try expect(.listening,count:1)
+        try expect(.timeout,count:2)
+        events.removeAll()
+        let missing = FolderRequest(folder:folder.appendingPathComponent("missing"),kind:"pdf",seconds:3)!
+        let denied = FolderWait(cli:cli,request:missing)
+        denied.start { events.append($0) }
+        try expect(.failed,count:1)
+        let after = try cli.load(names:false)
+        require(before == after,"temporary file watches must leave saved watches and history intact")
+        print("Local file arrival, cancellation, timeout and privacy passed")
+    }
+
     private static func bitmap(_ view: NSView, _ name: String, _ dir: URL) throws {
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
@@ -202,6 +275,19 @@ enum DashboardTests {
         board.apply(state,failed:false,names:true,menu:false,updated:CalendarText.now)
         require(board.visible.count == 8,"active rows")
         try bitmap(board,"active",dir)
+        let options = FolderOptions()
+        let filePanel = NSWindow(contentRect:options.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
+        filePanel.isReleasedWhenClosed = false
+        filePanel.contentView = options
+        filePanel.appearance = NSAppearance(named:.aqua)
+        require(options.request(dir)?.seconds == 3600 && options.request(dir)?.kind == "pdf","folder defaults")
+        try bitmap(options,"chooser",dir)
+        filePanel.close()
+        board.showFileWait(FolderStatus(kind:"pdf",phase:.listening,until:CalendarText.now+3600))
+        try bitmap(board,"file",dir)
+        require(board.activeCount == 9 && board.visible.count == 8,"count the temporary wait once, separately from saved rows")
+        board.showFileWait(nil)
+        require(board.activeCount == 8,"remove the temporary count")
         let detail = Detail(board.visible[0],now:CalendarText.now)
         let sheet = NSWindow(contentRect:detail.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
         sheet.isReleasedWhenClosed = false
@@ -239,6 +325,32 @@ enum DashboardTests {
         window.setContentSize(Dashboard.minimumSize)
         board.choose(.active)
         try bitmap(board,"private",dir)
+        board.showFileWait(FolderStatus(kind:"xlsx",phase:.ready))
+        try bitmap(board,"file-ready",dir)
+        board.showFileWait(FolderStatus(kind:"csv",phase:.failed))
+        try bitmap(board,"file-error",dir)
+        board.showFileWait(nil)
+        let empty = Snapshot(schema:1,capacity:100,quarantined:0,version:state.version,history:"enabled",
+                             listener:false,listenerPid:nil,active:[],recent:[])
+        board.apply(empty,failed:false,names:false,menu:false,updated:CalendarText.now)
+        try bitmap(board,"welcome",dir)
+        let startFile = board.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.title == L("Attendi un file…","Wait for a file…") }
+        var fileRequested = false
+        board.onNewFile = { fileRequested = true }
+        startFile?.performClick(nil)
+        require(fileRequested,"wait from empty dashboard")
+        for (phase,filename) in [(FolderStatus.Phase.listening,"one-file"),(.ready,"one-ready"),(.timeout,"one-timeout")] {
+            let pending = phase == .listening
+            board.showFileWait(FolderStatus(kind:"csv",phase:phase,until:pending ? CalendarText.now+900 : nil))
+            require(board.activeCount == (pending ? 1 : 0) && startFile?.isHidden == true,"temporary wait states")
+            require(board.subviews.compactMap { $0 as? NSImageView }.contains { !$0.isHidden && $0.image != nil },
+                    "empty state must display a file status symbol")
+            require(!board.subviews.compactMap { $0 as? NSTextField }.contains {
+                !$0.isHidden && $0.stringValue == L("Nessuna attesa attiva","No active watches")
+            },"stale empty state")
+            try bitmap(board,filename,dir)
+        }
+        board.showFileWait(nil)
         board.apply(nil,failed:true,names:false,menu:false,updated:nil)
         try bitmap(board,"offline",dir)
         sheet.close()
@@ -254,6 +366,7 @@ enum DashboardTests {
             require(FileManager.default.fileExists(atPath:home.appendingPathComponent(".dashboard-fixture").path),
                     "isolated fixture missing")
             try monitor(home:home)
+            try files(home:home)
         }
         if let dir = env["AW_RENDER_DIR"], let icon = env["AW_TEST_ICON"] {
             try views(dir: URL(fileURLWithPath:dir),icon:URL(fileURLWithPath:icon))

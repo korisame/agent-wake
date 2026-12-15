@@ -203,6 +203,71 @@ fn idle_timeout_validation_and_dry_check_are_distinct() -> Result<()> {
     clean(h)
 }
 #[test]
+fn parent_guard_requires_the_direct_caller_and_keeps_normal_matches() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let pid = std::process::id().to_string();
+    for other in ["0", "1", "2147483648", "2147483647"] {
+        let rejected = command(
+            h,
+            &[
+                "listen",
+                "--timeout",
+                "0",
+                "--parent-pid",
+                other,
+                "file",
+                "done",
+            ],
+        )
+        .output()?;
+        ensure!(!rejected.status.success() && rejected.stdout.is_empty());
+    }
+    let report = with_producer(h, &["--parent-pid", &pid, "file", "done"], |_| {
+        fs::write(h.join("done"), "ok")?;
+        Ok(())
+    })?;
+    ensure!(report == json!({"source":"file","state":"matched"}));
+    clean(h)
+}
+
+#[test]
+fn losing_the_parent_releases_an_idle_wait_without_publishing_an_event() -> Result<()> {
+    use std::process::Command;
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let mut owner = Command::new("/bin/sh")
+        .current_dir(h)
+        .env_clear()
+        .env("HOME", h)
+        .args([
+            "-c",
+            r#"
+            "$1" listen --timeout 8 --ready --parent-pid "$$" file done &
+            read -r _ || :
+            exit 0
+        "#,
+            "owner",
+            env!("CARGO_BIN_EXE_agent-wake"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut lines = BufReader::new(owner.stdout.take().unwrap());
+    let mut line = String::new();
+    lines.read_line(&mut line)?;
+    ensure!(serde_json::from_str::<Value>(&line)?["state"] == "listening");
+    let eof = Events::new()?;
+    eof.readable(lines.get_ref())?;
+    drop(owner.stdin.take());
+    ensure!(owner.wait()?.success());
+    ensure!(eof.wait(Duration::from_secs(4))?);
+    ensure!(lines.fill_buf()?.is_empty());
+    clean(h)
+}
+
+#[test]
 fn cancellation_wakes_an_idle_subscription_and_never_prints_a_match() -> Result<()> {
     let d = tempfile::tempdir()?;
     let h = d.path();

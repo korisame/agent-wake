@@ -65,7 +65,7 @@ Look for `"state":"matched"`, `"ending":"completed"` and a final `removed` line.
 
 ## Optional dashboard
 
-See what is listening, what needs attention and what finished. Search by source or destination, inspect a deadline, copy a watch ID or stop a pending wait. Keep the app in the menu bar or [start with the icon alone](docs/dashboard.md#start-with-just-the-menu-bar). Closing it leaves the listener running.
+See what is listening, what needs attention and what finished. Search by source or destination, inspect a deadline, copy a watch ID or stop a pending wait. Press **⌘N** to [wait for a download or export](docs/dashboard.md#wait-for-a-download-or-export) right in the app. Keep the app in the menu bar or [start with the icon alone](docs/dashboard.md#start-with-just-the-menu-bar). Quitting the app leaves saved watches running.
 
 ![Agent Wake on macOS showing eight sample watches, with a Mail access issue at the top](docs/dashboard.png)
 

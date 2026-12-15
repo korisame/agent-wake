@@ -11,6 +11,11 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
     var onSettings: ((NSButton) -> Void)?
     var onStop: ((Watch) -> Void)?
     var onCheckIn: ((Watch) -> Void)?
+    var onNewFile: (() -> Void)?
+    let fileBanner = FolderBanner()
+    private var temporary: FolderStatus?
+    private var fileCount: Int { temporary?.pending == true ? 1 : 0 }
+    var activeCount: Int? { state.map { $0.active.count + fileCount } }
     private var namesVisible = false
 
     private let icon: NSImage?
@@ -43,7 +48,9 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
     private lazy var emptyTitle = label("",size:17,weight:.semibold,alignment:.center)
     private lazy var emptyNote = label("",size:13,color:Ink.secondary,alignment:.center)
     private let emptyIcon = NSImageView()
+    private lazy var firstFile = NSButton(title:L("Attendi un file…","Wait for a file…"),target:self,action:#selector(addFile))
     private lazy var privacy = ToolButton("eye","",target:self,action:#selector(togglePrivacy))
+    private lazy var newFile = ToolButton("folder.badge.plus", L("Attendi un file (⌘N)","Wait for a file (⌘N)"),target:self,action:#selector(addFile))
     private lazy var refresh = ToolButton("arrow.clockwise",L("Aggiorna (⌘R)","Refresh (⌘R)"),target:self,action:#selector(reload))
     private lazy var settings = ToolButton("ellipsis.circle", L("Opzioni","Options"),target:self,action:#selector(openOptions))
 
@@ -98,7 +105,13 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         menuBar.toolTip = L("Mantieni l’icona dopo la chiusura della finestra", "Keep the icon when you close the window")
         detail.behavior = .transient
         detail.animates = false
-        for view in [heading,search,menuBar,privacy,refresh,settings,emptyIcon] as [NSView] {
+        fileBanner.isHidden = true
+        firstFile.bezelStyle = .rounded
+        firstFile.image = NSImage(systemSymbolName:"folder.badge.plus",accessibilityDescription:nil)
+        firstFile.imagePosition = .imageLeading
+        firstFile.isHidden = true
+        addSubview(firstFile)
+        for view in [heading,search,menuBar,privacy,refresh,settings,emptyIcon,newFile,fileBanner] as [NSView] {
             addSubview(view)
         }
         apply(nil, failed:false, names:false, menu:false, updated:nil)
@@ -123,23 +136,27 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         service.frame = NSRect(x:38,y:height-36,width:width-47,height:19)
 
         let left = width+20, right = bounds.width-20, span = right-left
-        let searchWidth = min(215, max(144,span-390))
-        let first = right-103-searchWidth
+        let searchWidth = min(215, max(140,span-413))
+        let first = right-135-searchWidth
         title.frame = NSRect(x:left+8,y:32,width:first-left-16,height:38)
         search.frame = NSRect(x:first,y:39,width:searchWidth,height:25)
-        for (i, button) in [privacy,refresh,settings].enumerated() {
-            button.frame = NSRect(x:right-95+CGFloat(32*i),y:36,width:30,height:30)
+        for (i, button) in [newFile,privacy,refresh,settings].enumerated() {
+            button.frame = NSRect(x:right-127+CGFloat(32*i),y:36,width:30,height:30)
         }
         info.frame = NSRect(x:left+9,y:74,width:span-19,height:20)
-        heading.frame = NSRect(x:left,y:103,width:span,height:32)
-        scroll.frame = NSRect(x:left,y:135,width:span,height:height-144)
+        let offset: CGFloat = fileBanner.isHidden ? 0 : 54
+        fileBanner.frame = NSRect(x:left+5,y:103,width:span-10,height:44)
+        heading.frame = NSRect(x:left,y:103+offset,width:span,height:32)
+        scroll.frame = NSRect(x:left,y:135+offset,width:span,height:height-144-offset)
         let w = scroll.contentSize.width
         if let column = table.tableColumns.first, column.width != w { column.width = w }
         heading.frame.size.width = w
-        let middle = scroll.frame.midY-16
+        let middle = scroll.frame.midY-(firstFile.isHidden ? 16 : 42)
         emptyIcon.frame = NSRect(x:scroll.frame.midX-20,y:middle-45,width:40,height:40)
         emptyTitle.frame = NSRect(x:left+5,y:middle+10,width:span-10,height:25)
         emptyNote.frame = NSRect(x:left+5,y:middle+40,width:span-10,height:22)
+        let cta = min(span-12,max(150,firstFile.fittingSize.width+10))
+        firstFile.frame = NSRect(x:scroll.frame.midX-cta/2,y:middle+76,width:cta,height:32)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -193,6 +210,16 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         }
     }
     @objc private func openOptions() { onSettings?(settings) }
+    @objc private func addFile() { onNewFile?() }
+
+    func showFileWait(_ status: FolderStatus?) {
+        temporary = status
+        newFile.isEnabled = status == nil
+        fileBanner.isHidden = status == nil
+        if let status { fileBanner.show(status) }
+        update()
+        needsLayout = true
+    }
     @objc private func changeMenuBar() { onMenuBar?(menuBar.state == .on) }
     @objc private func togglePrivacy() {
         dismissDetail()
@@ -208,7 +235,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
     private func update(reset: Bool = false) {
         now = CalendarText.now
         let review = state?.watches(.attention,now:now)
-        let counts = [state?.active.count, review?.count, state?.recent.count]
+        let counts = [activeCount, review?.count, state?.recent.count]
         for button in nav {
             button.marked = button.tag == page.rawValue
             button.count = counts[button.tag]
@@ -217,7 +244,8 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         heading.page = page
         table.setAccessibilityLabel(title.stringValue)
         let rows = state?.watches(page,now:now) ?? []
-        let groups = Dictionary(grouping:rows,by:\.group)
+        var groups = Dictionary(grouping:rows,by:\.group).mapValues(\.count)
+        if page == .active && fileCount != 0 { groups[.files,default:0] += fileCount }
         let options: [SourceGroup?] = [nil] + SourceGroup.allCases.filter { groups[$0] != nil }
         if !options.contains(filter) { filter = nil }
         if options != sources {
@@ -235,7 +263,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         for (index,button) in sourceButtons.enumerated() {
             let source = sources[index]
             button.marked = source == filter
-            button.count = source.flatMap { groups[$0]?.count }
+            button.count = source.flatMap { groups[$0] }
         }
 
         let selected = visible.indices.contains(table.selectedRow) ? visible[table.selectedRow].key : nil
@@ -273,6 +301,9 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
         if state.listener {
             serviceTone = .green
             service.stringValue = L("Servizio attivo","Service running")
+        } else if state.active.isEmpty && temporary?.phase == .listening {
+            serviceTone = .green
+            service.stringValue = L("Attesa locale","Local watch")
         } else if state.active.isEmpty {
             service.stringValue = L("Servizio a riposo","Service idle")
         } else {
@@ -287,12 +318,15 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
             info.textColor = Ink.tone(.orange)
             info.stringValue = L("Archivio locale non disponibile. Le attese restano indipendenti.", "History unavailable. Watches operate independently.")
         } else if visible.count != rows.count || !search.stringValue.isEmpty || filter != nil {
-            info.stringValue = L("\(visible.count) di \(rows.count) attese", "\(visible.count) of \(rows.count) watches")
+            let extra = page == .active ? fileCount : 0
+            let shown = visible.count + (search.stringValue.isEmpty && (filter == nil || filter == .files) ? extra : 0)
+            info.stringValue = L("\(shown) di \(rows.count+extra) attese", "\(shown) of \(rows.count+extra) watches")
         } else {
             switch page {
             case .active:
                 let listening = rows.filter { $0.phase == "armed" && !$0.needsReview(now) }.count
-                let timed = rows.filter { $0.until != nil }.count
+                    + (temporary?.phase == .listening ? 1 : 0)
+                let timed = rows.filter { $0.until != nil }.count + (temporary?.until == nil ? 0 : 1)
                 var parts = [L("\(listening) in ascolto", "\(listening) listening"), L("\(timed) con scadenza", "\(timed) with a deadline")]
                 let skipped = rows.reduce(UInt64(0)) { $0 + min($1.skipped, UInt64.max - $0) }
                 if skipped == 1 { parts.append(L("1 evento filtrato", "1 filtered event")) }
@@ -313,6 +347,7 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
     private func setEmpty() {
         heading.isHidden = visible.isEmpty
         scroll.isHidden = visible.isEmpty
+        firstFile.isHidden = true
         for view in [emptyTitle,emptyNote,emptyIcon] { view.isHidden = !visible.isEmpty }
         guard visible.isEmpty else { return }
         let message: (String,String,String)
@@ -330,8 +365,26 @@ final class Dashboard: Canvas, NSTableViewDataSource, NSTableViewDelegate, NSSea
             } else {
                 message = ("checkmark.circle",L("Nessuna attesa da verificare","No watches need review"),L("Qui vedrai le attese che richiedono attenzione.", "Watches that need attention will appear here."))
             }
+        } else if let temporary {
+            switch temporary.phase {
+            case .starting, .stopping:
+                message = ("clock",temporary.label,"")
+            case .listening:
+                message = ("arrow.down.doc",L("Ora puoi avviare il download","Start the download or export"),
+                           L("Tieni aperta la dashboard o attiva l’icona nella barra dei menu.","Keep the dashboard open or enable the menu bar icon."))
+            case .ready:
+                message = ("checkmark.circle",L("Verifica il file","Check the file"),
+                           L("Una pausa nella scrittura può sembrare una conclusione.","A pause between writes can look like a finished download."))
+            case .timeout:
+                message = ("clock",temporary.label,
+                           L("Non è arrivato un file adatto entro il limite.","No matching file arrived before the time limit."))
+            case .failed:
+                message = ("folder",L("Attesa terminata","Watch ended"),
+                           L("Scegli una piccola cartella locale e verifica l’accesso.","Choose a small local folder and check access."))
+            }
         } else {
-            message = ("waveform.path.ecg", L("Nessuna attesa attiva","No active watches"), L("Le nuove attese di Agent Wake appariranno qui.", "Your new Agent Wake watches will appear here."))
+            firstFile.isHidden = false
+            message = ("waveform.path.ecg", L("Nessuna attesa attiva","No active watches"), L("Prova con il tuo prossimo download o con un’esportazione.", "Try watching your next download or export."))
         }
         emptyIcon.image = Ink.symbol(message.0,size:32,color:Ink.accent)
         emptyIcon.imageScaling = .scaleProportionallyUpOrDown

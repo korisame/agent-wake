@@ -30,7 +30,7 @@ struct DashboardCLI {
         return folders
     }
 
-    private func run(_ arguments: [String]) throws -> Data {
+    func command(_ arguments: [String]) throws -> Process {
         _ = try directories()
         try check(home.appendingPathComponent(".local"))
         try check(home.appendingPathComponent(".local/bin"))
@@ -40,10 +40,15 @@ struct DashboardCLI {
         process.currentDirectoryURL = home
         process.arguments = arguments
         process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
-        let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        return process
+    }
+
+    private func run(_ arguments: [String]) throws -> Data {
+        let process = try command(arguments)
+        let pipe = Pipe()
+        process.standardOutput = pipe
         try process.run()
         let timeout = DispatchWorkItem { [weak process] in
             if let process, process.isRunning { process.terminate() }
