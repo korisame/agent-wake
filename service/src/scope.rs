@@ -1,7 +1,7 @@
 //! Immutable, caller-selected local observations. No consumer polls a source,
 //! advances a cursor or owns the underlying watches. A single state lock covers
 //! the snapshot and every subscription, including already matched slots.
-use super::{Events, Phase, Store, Target, uuid};
+use super::{Events, Phase, Source, Store, Target, uuid};
 use agent_wake::turn::Ending;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -18,7 +18,7 @@ enum Mode {
 }
 
 #[derive(Clone)]
-struct Member {
+pub(super) struct Member {
     id: String,
     generation: u32,
 }
@@ -36,6 +36,50 @@ impl FromStr for Member {
             generation,
         })
     }
+}
+
+// The desktop can queue a skill while a foreground command still owns the
+// turn. Observe the pinned receipts on the same kqueue as Beeper. Never
+// consume the receipt, dispatch a second turn or infer delivery from a row.
+pub(super) fn queued_replies(
+    store: &Store,
+    account: &str,
+    members: Vec<Member>,
+) -> Result<impl FnMut(&mut Events) -> Result<Vec<usize>>> {
+    let session = uuid(&std::env::var("CODEX_THREAD_ID").context("Codex session required")?)?;
+    let mut ids = HashSet::new();
+    ensure!(
+        (1..=64).contains(&members.len()) && members.iter().all(|m| ids.insert(&m.id)),
+        "provide 1 to 64 distinct reply watches"
+    );
+    Ok(move |events: &mut Events| {
+        let _guard = store.lock("state.lock")?;
+        let mut queued = Vec::new();
+        for (i, member) in members.iter().enumerate() {
+            let slot = i + 1;
+            let job = store
+                .observed_locked(&member.id, events)
+                .with_context(|| format!("unavailable reply slot {slot}"))?;
+            ensure!(
+                job.target == Target::Codex
+                    && job.session == session
+                    && job.generation == member.generation
+                    && matches!(&job.source, Source::Beeper { account: bound, .. } if bound == account),
+                "wrong binding or generation for reply slot {slot}"
+            );
+            match job.phase {
+                Phase::Queued if !job.cursor.matches.is_empty() => queued.push(slot),
+                Phase::Starting
+                | Phase::Armed
+                | Phase::Retrying
+                | Phase::Dispatching
+                | Phase::Expired
+                | Phase::Resumed => (),
+                _ => anyhow::bail!("check reply slot {slot} before continuing"),
+            }
+        }
+        Ok(queued)
+    })
 }
 
 #[derive(clap::Args)]

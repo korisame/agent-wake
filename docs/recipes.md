@@ -277,6 +277,20 @@ Read `cursor.matches` as local message IDs. Resolve a row with `agent-wake beepe
 
 Some networks sync only a subset of requests. A hidden request may carry the same flag as an ordinary one. This reader cannot distinguish the two or see unsynced requests. An empty result describes only the local index. A request accepted or removed before observation can disappear from that index. The checkpoint keeps a registration floor and a per-room receipt for up to 1,536 distinct pending rooms over its lifetime. At the limit it reports an error instead of discarding receipts.
 
+### Keep an occupied Codex turn responsive
+
+The desktop can queue a chat reply while the current turn is waiting for a new request. If you must keep this turn open, include the existing chat watches in the foreground wait. Run this in the original Codex session with its own `CODEX_THREAD_ID`. Use the ID and generation from each verified `show` result.
+
+```sh
+agent-wake beeper-requests --account "$account" --wait 15m \
+  --yield-to-reply "$first_id@$first_generation" \
+  --yield-to-reply "$second_id@$second_generation"
+```
+
+Repeat the option for up to 64 distinct Beeper chats on this account. If the second watch queues a reply, the command returns `"queued_reply_slots":[2]`. The slots start at 1 and follow option order. Check the request fields in the same result, since both can change together. Ordinary expiry produces no slot. A removed watch, changed generation, mismatched account or session requires a fresh check. Use the original request floor and deduplicate when resuming after an interruption.
+
+The command observes the existing receipts without consuming or rearming them. A queued receipt alone says nothing about a new turn starting. Review the exact generation with `show`, reread the conversation, and use the original authorization. Check for a previous handler before acting. If the desktop later delivers the old skill item, ignore stale generations.
+
 ## An email, label or group of folders
 
 ```sh

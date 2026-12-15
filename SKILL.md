@@ -14,6 +14,8 @@ Se ricevi il risultato dello strumento `agent_wake` con ID e generazione, applic
 
 Se dopo il riarmo arriva subito un altro evento, la generazione successiva può essere già in `dispatching`. Concludi la risposta corrente senza attendere la fine del prossimo turno sulla stessa chat. Il servizio attende il rilascio del primo client. Se vedi `queued`, verifica la risposta nella cronologia prima di dichiarare la consegna completata o intervenire di nuovo.
 
+Se il turno Codex rimane aperto su `beeper-requests --wait` mentre aspetti risposte sullo stesso account, aggiungi `--yield-to-reply "$id@$gen"` per ciascuna chat già monitorata in questa sessione. Controlla `queued_reply_slots` in ordine di opzione, partendo da 1, insieme a `matches` e `pending_without_message`. La coda del desktop può restare ferma mentre il turno è occupato. Verifica subito ogni ID con `show`, controlla generazione, messaggi e registro prima di agire. Una voce accodata non prova che sia partito un turno. Dopo un riarmo usa la nuova generazione. Se l’opzione manca, attendi in parallelo con `agent-wake await "$id" --generation "$gen"` senza `--finish` e riprendi al primo risultato.
+
 # Attese a evento su macOS
 
 Usa questa procedura per un monitoraggio richiesto o già autorizzato. Rispetta orari espliciti, account, obiettivo, azioni consentite e criterio di arresto. Una bozza o una semplice lettura non avvia un’attesa. Un evento non autorizza azioni ulteriori.

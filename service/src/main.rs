@@ -100,6 +100,9 @@ enum Action {
         /// Wait for a new message for up to one day. Use seconds or 15m, 1h, 1d.
         #[arg(long, default_value_t=0, value_parser=duration::seconds::<0, 86400>)]
         wait: u64,
+        /// Return too when this session queues a Beeper reply on this account. Repeat for more chats.
+        #[arg(long, value_name = "ID@GEN")]
+        yield_to_reply: Vec<scope::Member>,
     },
     /// Preview or apply routine Mail templates from reviewed references, scoped to one watch.
     Quiet(routine::Options),
@@ -813,15 +816,21 @@ fn main() -> Result<()> {
         account,
         after,
         wait,
+        yield_to_reply,
     } = args.command
     {
-        let report = agent_wake::requests::inspect(
-            &home,
-            account,
-            after,
-            Duration::from_secs(wait),
-            now() - 2,
-        )?;
+        let duration = Duration::from_secs(wait);
+        let since = now() - 2;
+        let report = if yield_to_reply.is_empty() {
+            agent_wake::requests::inspect(&home, account, after, duration, since)?
+        } else {
+            ensure!(wait > 0, "--yield-to-reply requires a positive --wait");
+            let store = Store::new(home.clone())?;
+            let check = scope::queued_replies(&store, &account, yield_to_reply)?;
+            agent_wake::requests::inspect_with_replies(
+                &home, &account, after, duration, since, check,
+            )?
+        };
         output!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }

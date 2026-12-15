@@ -1,5 +1,9 @@
 # Change log
 
+## Unreleased
+
+- Allow a foreground Beeper request check to return as soon as the occupied Codex session queues a reply for a selected chat. The optional `--yield-to-reply ID@GEN` uses existing watches and reports simultaneous requests separately.
+
 ## 1.9.0
 
 ### First run and dashboard

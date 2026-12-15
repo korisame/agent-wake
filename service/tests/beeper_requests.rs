@@ -185,3 +185,199 @@ fn isolated_service_reuses_one_registration_and_catches_up_on_rearm() -> Result<
     )?;
     Ok(())
 }
+
+// The desktop may hold a skill submission until the foreground turn exits.
+// Simulate the state transitions without contacting a real agent or app.
+const SESSION: &str = "00000000-0000-4000-8000-000000000011";
+const CHAT: &str = "00000000-0000-4000-8000-000000000012";
+const SECOND: &str = "00000000-0000-4000-8000-000000000013";
+
+fn save_chat(home: &Path, id: &str, phase: &str) -> Result<()> {
+    use std::fs;
+    let root = home.join("Library/Application Support/Agent Wake");
+    let guard = fs::File::open(root.join("state.lock"))?;
+    guard.lock()?;
+    let armed = phase == "armed";
+    let job = json!({
+        "id":id,"session":SESSION,"target":"codex","cwd":home,
+        "source":{"kind":"beeper","account":"example","chat":id},
+        "cursor":{"position":7,"binding":id,"stamp":"","matches":if phase=="queued"{vec![7]}else{vec![]}},
+        "since":0,"phase":phase,"emitted":!armed,"generation":2,"worker":0,
+        "changed":1,"attempts":0,"retry":0
+    });
+    let file = tempfile::NamedTempFile::new_in(&root)?;
+    serde_json::to_writer(file.as_file(), &job)?;
+    let pending = root.join("pending").join(id);
+    if armed {
+        file.persist(pending)?;
+    } else {
+        file.persist(root.join("results").join(id))?;
+        if pending.exists() {
+            fs::remove_file(pending)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn foreground_yields_on_a_queued_reply_without_consuming_it() -> Result<()> {
+    use std::process::Stdio;
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    run(h, &["list"])?;
+    let _db = index(h)?;
+    save_chat(h, CHAT, "armed")?;
+    save_chat(h, SECOND, "armed")?;
+    let args = [
+        "beeper-requests",
+        "--account",
+        "example",
+        "--wait",
+        "8",
+        "--yield-to-reply",
+        &format!("{CHAT}@2"),
+        "--yield-to-reply",
+        &format!("{SECOND}@2"),
+    ];
+    let start = std::time::Instant::now();
+    let child = command(h, &args)
+        .env("CODEX_THREAD_ID", SESSION)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    // No Beeper writes. The selected watch's atomic commit is the only wake.
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    save_chat(h, SECOND, "queued")?;
+    let out = child.wait_with_output()?;
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(6),
+        "wait reached its deadline"
+    );
+    assert!(out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["queued_reply_slots"], json!([2]));
+    assert_eq!(report["matches"], json!([]));
+    assert_eq!(report["pending_chats"], json!([1]));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(SECOND));
+    assert_eq!(run(h, &["show", SECOND])?["phase"], "queued");
+    assert_eq!(run(h, &["show", CHAT])?["phase"], "armed");
+
+    // A pre-existing queue item and a request can both be ready.
+    let both = command(h, &args)
+        .env("CODEX_THREAD_ID", SESSION)
+        .args(["--after", "0"])
+        .output()?;
+    assert!(both.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&both.stdout)?;
+    assert_eq!(report["queued_reply_slots"], json!([2]));
+    assert_eq!(report["matches"], json!([{"message_id":1,"chat_id":1}]));
+    Ok(())
+}
+
+#[test]
+fn foreground_refuses_wrong_session_account_or_generation_and_ignores_expiry() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    run(h, &["list"])?;
+    let _db = index(h)?;
+    save_chat(h, CHAT, "queued")?;
+    save_chat(h, SECOND, "expired")?;
+    let selected = format!("{CHAT}@2");
+    let expired = format!("{SECOND}@2");
+    let inspect = |account: &str, reference: &str| {
+        let mut cmd = command(
+            h,
+            &[
+                "beeper-requests",
+                "--account",
+                account,
+                "--wait",
+                "2",
+                "--after",
+                "0",
+                "--yield-to-reply",
+                reference,
+            ],
+        );
+        cmd.env("CODEX_THREAD_ID", SESSION);
+        cmd
+    };
+    for wrong in [
+        format!("{CHAT}@1"),
+        format!("{CHAT}@0"),
+        format!("{SESSION}@2"),
+    ] {
+        assert!(!inspect("example", &wrong).output()?.status.success());
+    }
+    assert!(!inspect("different", &selected).output()?.status.success());
+    assert!(
+        !inspect("example", &selected)
+            .env_remove("CODEX_THREAD_ID")
+            .output()?
+            .status
+            .success()
+    );
+    assert!(
+        !inspect("example", &selected)
+            .env("CODEX_THREAD_ID", SECOND)
+            .output()?
+            .status
+            .success()
+    );
+    assert!(
+        !inspect("example", &selected)
+            .args(["--yield-to-reply", &selected])
+            .output()?
+            .status
+            .success()
+    );
+    let out = inspect("example", &expired).output()?;
+    assert!(out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert!(report.get("queued_reply_slots").is_none());
+    assert_eq!(report["matches"], json!([{"message_id":1,"chat_id":1}]));
+    assert_eq!(run(h, &["show", CHAT])?["generation"], 2);
+    Ok(())
+}
+
+#[test]
+fn foreground_does_not_follow_a_replacement_generation() -> Result<()> {
+    use std::{fs, process::Stdio, time::Duration};
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    run(h, &["list"])?;
+    let _db = index(h)?;
+    save_chat(h, CHAT, "armed")?;
+    let child = command(
+        h,
+        &[
+            "beeper-requests",
+            "--account",
+            "example",
+            "--wait",
+            "8",
+            "--yield-to-reply",
+            &format!("{CHAT}@2"),
+        ],
+    )
+    .env("CODEX_THREAD_ID", SESSION)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
+    std::thread::sleep(Duration::from_millis(120));
+    let root = h.join("Library/Application Support/Agent Wake");
+    let path = root.join("pending").join(CHAT);
+    {
+        let guard = fs::File::open(root.join("state.lock"))?;
+        guard.lock()?;
+        let mut job: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        job["generation"] = json!(3);
+        let file = tempfile::NamedTempFile::new_in(&root)?;
+        serde_json::to_writer(file.as_file(), &job)?;
+        file.persist(&path)?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("generation"));
+    assert_eq!(run(h, &["show", CHAT])?["generation"], 3);
+    Ok(())
+}

@@ -210,6 +210,8 @@ pub struct Report {
     pending_chats: Vec<i64>,
     pending_without_message: Vec<i64>,
     matches: Vec<Reference>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    queued_reply_slots: Vec<usize>,
     hidden_distinguishable: bool,
 }
 
@@ -239,8 +241,21 @@ pub fn inspect(
     wait: Duration,
     since: i64,
 ) -> Result<Report> {
+    inspect_with_replies(home, &account, after, wait, since, |_| Ok(Vec::new()))
+}
+
+/// Also subscribe to selected local receipts before each read. A reply and
+/// an incoming request can be ready together, so always inspect both.
+pub fn inspect_with_replies(
+    home: &Path,
+    account: &str,
+    after: Option<i64>,
+    wait: Duration,
+    since: i64,
+    mut replies: impl FnMut(&mut Events) -> Result<Vec<usize>>,
+) -> Result<Report> {
     let source = Source::BeeperRequests {
-        account: account.clone(),
+        account: account.to_owned(),
     };
     let deadline = Instant::now() + wait;
     let mut cur = Cursor::default();
@@ -248,13 +263,14 @@ pub fn inspect(
     loop {
         let mut ev = Events::new()?;
         source.subscribe(home, &cur, &mut ev)?;
+        let queued_reply_slots = replies(&mut ev)?;
         {
             let db = read_db(&App::Beeper.db(home))?;
             db.execute_batch("BEGIN")?;
             if cur.requests.is_none() {
-                cur = snapshot(&db, &account, after)?;
+                cur = snapshot(&db, account, after)?;
             }
-            let rooms = pending(&db, &account, &cur.binding)?;
+            let rooms = pending(&db, account, &cur.binding)?;
             let high = mark(&db, App::Beeper)?;
             if observe(
                 &db,
@@ -262,7 +278,8 @@ pub fn inspect(
                 &mut cur,
                 high,
                 if after.is_none() { since } else { 0 },
-            )? || Instant::now() >= deadline
+            )? || !queued_reply_slots.is_empty()
+                || Instant::now() >= deadline
             {
                 return Ok(Report {
                     position: cur.position,
@@ -271,7 +288,8 @@ pub fn inspect(
                         .requests
                         .context("missing request checkpoint")?
                         .pending_without_message,
-                    matches: references(&db, &account, &cur.matches)?,
+                    matches: references(&db, account, &cur.matches)?,
+                    queued_reply_slots,
                     hidden_distinguishable: false,
                 });
             }
