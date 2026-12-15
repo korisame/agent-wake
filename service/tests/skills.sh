@@ -27,9 +27,9 @@ fail() {
 fail unknown
 fail codex install extra
 fail codex check
-for client in codex agy hermes claude;do
+for client in codex agents agy hermes claude;do
   case "$client" in
-    codex) base=.agents ;;
+    codex|agents) base=.agents ;;
     agy) base=.gemini/config ;;
     *) base=".$client" ;;
   esac
@@ -106,4 +106,20 @@ for client in codex agy hermes claude;do
   rm "$other/SKILL.md"
   rmdir "$other"
 done
+native="$HOME/.copilot/skills/build"
+mkdir -p "$native"
+cp "$scratch/unlinked" "$native/SKILL.md"
+fail codex install-linked --include copilot
+fail agents install-linked --include unknown
+fail agents install-linked --only copilot/build
+fail agents install-linked --include grok --only copilot/build
+test ! -e "$HOME/.agents/skills/agent-wake"
+sh "$bin" agents install-linked --include copilot --only copilot/build >"$scratch/result"
+test "$(plutil -extract modified raw "$scratch/result")" = 1
+sh "$bin" agents check-links --include copilot >"$scratch/result"
+test "$(plutil -extract summary.linked raw "$scratch/result")" = 1
+sh "$bin" codex check >/dev/null
+sh "$bin" agents unlink --include copilot >"$scratch/result"
+cmp "$scratch/unlinked" "$native/SKILL.md"
+sh "$bin" agents uninstall >/dev/null
 printf 'Skill installation, customization and removal checks passed\n'

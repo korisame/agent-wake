@@ -77,7 +77,7 @@ In a **new disposable workspace**, create a private project setting. If a settin
 
 For an explicitly approved noninteractive invocation, an exact allow rule for `mcp(agent_wake/wait_for_event)` can be scoped to that invocation. Preserve all unrelated restrictions. Check tool completion as well as overall status. A headless response can report success alongside denied tool actions. See [MCP configuration](https://antigravity.google/docs/mcp/?tab=cli), [permissions](https://antigravity.google/docs/permissions/?tab=cli) and [credit settings](https://antigravity.google/docs/cli/credits/).
 
-### Direct Hermes delivery
+### Hermes
 
 ```sh
 agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config hermes
@@ -86,6 +86,8 @@ agent-wake mcp --id "$id" --generation "$gen" --timeout 45 --config hermes
 The output is a JSON object accepted as YAML. Use its `mcp_servers.agent_wake` entry only in a dedicated local profile. Keep the Mac user's `HOME` so the child can see the same watch. Verify the tool with `hermes mcp test agent_wake` in that profile. Avoid modifying a shared gateway or relaying notifications to external channels. Remove the entry when finished.
 
 ### More CLI clients
+
+To make the workflow discoverable on later turns, you can [install one shared skill](skill-links.md#one-skill-for-several-clients) without changing any MCP settings. A skill provides instructions. The client still needs the local CLI or the scoped tool to receive events.
 
 These clients can wait inside a running turn. They keep their own sign-in, model and tool permissions. Agent Wake only supplies a local tool. Use the Mac login that owns the watch. Keep the configuration private and remove the entry when you finish. A generated command contains the executable path and watch IDs.
 
@@ -163,7 +165,7 @@ Use `--target agy --session "$conversation" --agy-model "$model"`. Obtain an exa
 
 A temporary private workspace contains instructions, event metadata and, if selected, a copy of the user's brief. The agent reads it and writes `ack.json` using native file tools. The adapter checks CLI status and denied actions, conversation, ID, generation, one-time nonce and action. `REARM` and `FINISH` apply to this generation. `SEEN` leaves handling to a local caller. A mismatched, missing or malformed receipt leaves the event uncertain. A normal exit removes the workspace. A hard crash can leave private files or provider history.
 
-### Hermes
+### Direct Hermes delivery
 
 **Any provider in an active client.** Use `listen` or `--target wait` with the [scoped MCP tool](#hermes) from your existing profile. Agent Wake does not choose a model, manage credentials or start a new Hermes turn on this path. To observe a separate local session, supply `turn --harness hermes --from-session "$sid" --from-profile "$profile"`. The default profile is `default`. These choices also work when direct delivery cannot validate the billing route.
 

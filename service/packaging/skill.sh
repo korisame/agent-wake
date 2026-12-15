@@ -5,7 +5,7 @@
 set -eu
 umask 077
 die() { echo "$*" >&2; exit 1; }
-usage() { die 'Usage: sh packaging/skill.sh codex|agy|claude|hermes [install|check|upgrade|uninstall|plan|install-linked|check-links|unlink] [--table] [--only KEY ...] [--route ROUTE]'; }
+usage() { die 'Usage: sh packaging/skill.sh agents|codex|agy|claude|hermes [install|check|upgrade|uninstall|plan|install-linked|check-links|unlink] [--table] [--include CLIENT ...] [--only KEY ...] [--route ROUTE]'; }
 [ "$#" -ge 1 ] || usage
 { [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; } || die 'Run as a macOS login user'
 case "$HOME" in /*) ;; *) die 'Absolute HOME required';; esac
@@ -17,7 +17,7 @@ case "$action" in
   *) usage ;;
 esac
 case "$client" in
-  codex) base='.agents' ;;
+  codex|agents) base='.agents' ;;
   agy) base='.gemini/config' ;;
   claude) base='.claude' ;;
   hermes) base='.hermes' ;;

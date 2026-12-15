@@ -69,6 +69,129 @@ fn item<'a>(r: &'a Value, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 #[test]
+fn shared_skills_use_only_explicit_personal_roots() -> Result<()> {
+    let t = user()?;
+    let h = &t.path().canonicalize()?;
+    let text = "---\nname: builds\ndescription: Run background jobs\n---\n# Local do-not-export\n";
+    let shared = create(h, ".agents", "builds", text)?;
+    let roots = [
+        ("gemini", ".gemini"),
+        ("copilot", ".copilot"),
+        ("grok", ".grok"),
+        ("opencode", ".config/opencode"),
+    ];
+    let mut args = vec!["agents", "plan"];
+    for (client, path) in roots {
+        create(h, path, "builds", text)?;
+        args.extend(["--include", client]);
+    }
+    // Repeating a folder must never schedule two edits to the same file.
+    args.extend(["--include", "gemini"]);
+    let unrelated = [
+        ".codex",
+        ".gemini/config",
+        "project/.agents",
+        ".config/other",
+    ];
+    for root in unrelated {
+        create(h, root, "builds", text)?;
+    }
+    assert_eq!(
+        ok(h, &["agents"])?["affected"],
+        serde_json::json!(["agents/builds"])
+    );
+    assert_eq!(ok(h, &args)?["summary"]["ready"], 5);
+    assert_eq!(fs::read_to_string(&shared)?, text);
+    fail(h, &["agents", "apply", "--only", "gemini/builds"])?;
+    fail(h, &["agents", "apply", "--include", ".config/other"])?;
+    fail(h, &["codex", "apply", "--include", "gemini"])?;
+    fail(h, &["agents", "upgrade", "--include", "gemini"])?;
+    let single = [
+        "agents",
+        "apply",
+        "--include",
+        "gemini",
+        "--only",
+        "gemini/builds",
+    ];
+    assert_eq!(ok(h, &single)?["modified"], 1);
+    assert_eq!(fs::read_to_string(&shared)?, text);
+    assert_eq!(ok(h, &args)?["summary"]["ready"], 4);
+    args[1] = "check";
+    fail(h, &args)?;
+    args[1] = "apply";
+    assert_eq!(ok(h, &args)?["modified"], 4);
+    assert_eq!(ok(h, &args)?["modified"], 0);
+    args[1] = "check";
+    let checked = ok(h, &args)?;
+    for (client, _) in roots {
+        assert_eq!(
+            item(&checked, &format!("{client}/builds"))["status"],
+            "linked"
+        );
+    }
+    for root in unrelated {
+        assert_eq!(
+            fs::read_to_string(h.join(root).join("skills/builds/SKILL.md"))?,
+            text
+        );
+    }
+    args[1] = "remove";
+    assert_eq!(ok(h, &args)?["modified"], 5);
+    for (_, root) in roots {
+        assert_eq!(
+            fs::read_to_string(h.join(root).join("skills/builds/SKILL.md"))?,
+            text
+        );
+    }
+    assert_eq!(fs::read_to_string(shared)?, text);
+    assert!(!h.join("Library").exists());
+    Ok(())
+}
+#[test]
+fn shared_skills_preserve_aliases_and_reject_shadow_cores() -> Result<()> {
+    let t = user()?;
+    let h = &t.path().canonicalize()?;
+    let shared = skill(h, "builds", "Run background jobs")?;
+    let original = fs::read(&shared)?;
+    let root = h.join(".grok/skills");
+    fs::create_dir_all(&root)?;
+    for name in ["builds", "agent-wake"] {
+        symlink(h.join(".agents/skills").join(name), root.join(name))?;
+    }
+    let mut args = ["agents", "apply", "--include", "grok"];
+    let report = ok(h, &args)?;
+    assert_eq!(report["shared_aliases"], 1);
+    assert_eq!(report["modified"], 1);
+    assert!(root.join("builds").is_symlink());
+    fs::remove_file(root.join("agent-wake"))?;
+    let local = create(h, ".grok", "agent-wake", "do-not-export")?;
+    fail(h, &args)?;
+    args[1] = "plan";
+    let plan = ok(h, &args)?;
+    assert_eq!(plan["selectable"], false);
+    assert_eq!(item(&plan, "grok/agent-wake")["status"], "conflict");
+    fail(
+        h,
+        &[
+            "agents",
+            "apply",
+            "--include",
+            "grok",
+            "--only",
+            "agents/builds",
+        ],
+    )?;
+    args[1] = "remove";
+    assert_eq!(ok(h, &args)?["modified"], 1);
+    assert_eq!(fs::read_to_string(local)?, "do-not-export");
+    assert_eq!(fs::read(&shared)?, original);
+    symlink(h.join(".grok"), h.join(".copilot"))?;
+    fail(h, &["agents", "apply", "--include", "copilot"])?;
+    assert_eq!(fs::read(&shared)?, original);
+    Ok(())
+}
+#[test]
 fn manual_return_is_narrow_and_reversible() -> Result<()> {
     let home = user()?;
     let h = home.path();

@@ -17,6 +17,8 @@ use std::{
 #[derive(Debug, Clone, Copy, ValueEnum, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Client {
+    /// Shared personal skills only. Use --include to opt into a native folder.
+    Agents,
     Codex,
     Agy,
     Claude,
@@ -25,6 +27,7 @@ enum Client {
 impl Client {
     fn roots(self) -> &'static [(&'static str, &'static str)] {
         match self {
+            Self::Agents => &[("agents", ".agents/skills")],
             Self::Codex => &[("agents", ".agents/skills"), ("codex", ".codex/skills")],
             Self::Agy => &[
                 ("config", ".gemini/config/skills"),
@@ -34,6 +37,25 @@ impl Client {
             ],
             Self::Claude => &[("claude", ".claude/skills")],
             Self::Hermes => &[("hermes", ".hermes/skills")],
+        }
+    }
+}
+// Standard user locations only. Never resolve a caller-provided path, a
+// project configuration or a plugin manifest to choose a writable directory.
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq, PartialOrd, Ord)]
+enum Personal {
+    Gemini,
+    Copilot,
+    Grok,
+    Opencode,
+}
+impl Personal {
+    fn root(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Gemini => ("gemini", ".gemini/skills"),
+            Self::Copilot => ("copilot", ".copilot/skills"),
+            Self::Grok => ("grok", ".grok/skills"),
+            Self::Opencode => ("opencode", ".config/opencode/skills"),
         }
     }
 }
@@ -59,6 +81,9 @@ pub struct Options {
     client: Client,
     #[arg(value_enum, default_value = "plan")]
     action: Operation,
+    /// With agents, also scan this client's standard personal skills. Repeat to combine.
+    #[arg(long, value_enum, value_name = "CLIENT")]
+    include: Vec<Personal>,
     /// Restrict to an exact key from the local plan. Repeat for several keys.
     #[arg(long, value_name = "KEY")]
     only: Vec<String>,
@@ -474,14 +499,22 @@ impl Scan<'_> {
             let key = format!("{prefix}/{name}");
             if t.is_symlink() {
                 let shared = alias(self.home, &p, &name);
-                if shared && self.opts.client == Client::Codex {
+                if shared && matches!(self.opts.client, Client::Codex | Client::Agents) {
                     self.shared += 1;
                     continue;
                 }
                 self.items.push(if shared {
-                    Item::report(&key,Status::Shared,"Shared .agents skill. Inspect or change it once via the agents key under codex")
+                    Item::report(
+                        &key,
+                        Status::Shared,
+                        "Shared .agents skill. Inspect or change it once via the agents key",
+                    )
                 } else {
-                    Item::report(&key,Status::Protected,"Link outside the supported personal skill tree")
+                    Item::report(
+                        &key,
+                        Status::Protected,
+                        "Link outside the supported personal skill tree",
+                    )
                 });
                 continue;
             }
@@ -567,6 +600,11 @@ pub fn run(home: &Path, opts: &Options) -> Result<()> {
         !opts.table || opts.action == Operation::Plan,
         "--table is for plan only"
     );
+    ensure!(
+        opts.include.is_empty()
+            || (opts.client == Client::Agents && opts.action != Operation::Upgrade),
+        "--include requires agents plan, apply, check or remove"
+    );
     file::directory(home)?;
     if opts.action == Operation::Upgrade {
         ensure!(
@@ -586,10 +624,29 @@ pub fn run(home: &Path, opts: &Options) -> Result<()> {
         shared: 0,
         visited: 0,
     };
-    for (tag, suffix) in opts.client.roots() {
+    let extras = opts.include.iter().copied().collect::<BTreeSet<_>>();
+    let mut shadows = Vec::new();
+    for (tag, suffix) in opts
+        .client
+        .roots()
+        .iter()
+        .copied()
+        .chain(extras.into_iter().map(Personal::root))
+    {
         let root = home.join(suffix);
         if !checked_dir(home, &root)? {
             continue;
+        }
+        // A client may prefer its own copy to the shared one. Do not guess
+        // which skill will run or overwrite an independent installation.
+        if opts.client == Client::Agents && tag != "agents" && opts.action != Operation::Remove {
+            let local = root.join("agent-wake");
+            if entry_present(&local)? && !alias(home, &local, "agent-wake") {
+                shadows.push(Item::report(
+                    &format!("{tag}/agent-wake"), Status::Conflict,
+                    "A separate local Agent Wake skill may shadow the shared copy. Review it or omit this client",
+                ));
+            }
         }
         let vendor = if opts.client == Client::Hermes {
             vendor_skills(&root)?
@@ -611,6 +668,8 @@ pub fn run(home: &Path, opts: &Options) -> Result<()> {
             "unknown key, run plan for the selected client"
         );
     }
+    // A filtered selection cannot bypass a conflicting core in an included root.
+    scan.items.extend(shadows);
     let core = core_ready(home, opts.client);
     let mut stats = BTreeMap::new();
     let mut changes = vec![];

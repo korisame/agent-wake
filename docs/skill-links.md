@@ -4,7 +4,7 @@ An installer can teach a build helper, a messaging skill and a case worker to us
 
 ## First installation
 
-Run `sh verify.sh` and `sh install.sh` from `service/` first. Inspect the plan for one client. Replace `codex` with `agy`, `claude` or `hermes` as needed.
+Run `sh verify.sh` and `sh install.sh` from `service/` first. Inspect the plan for one client. Replace `codex` with `agents`, `agy`, `claude` or `hermes` as needed.
 
 ```sh
 sh packaging/skill.sh codex plan --table
@@ -14,6 +14,40 @@ sh packaging/skill.sh codex check-links
 ```
 
 Both plans are read-only and also work before installing the core skill. Use the table to review decisions and JSON to see proposed text. `install-linked` installs or verifies the core, then writes just the `ready` links. `review` in the decision column needs an explicit choice. The last command checks the current files. Use `sh packaging/skill.sh codex install` by itself to install only Agent Wake. Keep that route if your skill manager owns all other files.
+
+## One skill for several clients
+
+Install a single copy under `~/.agents/skills/agent-wake`. The `agents` and `codex` installers share this file. You can use `agents` without installing Codex. A change or removal affects all clients that read this copy.
+
+```sh
+sh packaging/skill.sh agents install
+sh packaging/skill.sh agents check
+sh packaging/skill.sh agents plan --table
+```
+
+The plan above reads only `~/.agents/skills`. To review skills that live in a client's own folder too, repeat `--include` with the clients you use. These are the supported standard locations.
+
+| Client | Optional selection | Extra folder |
+| --- | --- | --- |
+| [Gemini CLI](https://geminicli.com/docs/cli/skills/) | `--include gemini` | `~/.gemini/skills` |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) | `--include copilot` | `~/.copilot/skills` |
+| [Grok Build terminal](https://docs.grok.com/build/features/skills-plugins-marketplaces) | `--include grok` | `~/.grok/skills` |
+| [OpenCode v1](https://opencode.ai/v1/docs/skills/) and [v2](https://opencode.ai/docs/skills/) | `--include opencode` | `~/.config/opencode/skills` |
+
+For example, to link **only** a personal Copilot skill called `builds`, first confirm that its key and the proposed guidance are correct. Keep the same folder selection when checking or removing the link.
+
+```sh
+sh packaging/skill.sh agents plan --include gemini --include copilot --table
+sh packaging/skill.sh agents plan --include copilot --only copilot/builds
+sh packaging/skill.sh agents install-linked --include copilot --only copilot/builds
+sh packaging/skill.sh agents check-links --include copilot --only copilot/builds
+# When you no longer need the guidance
+sh packaging/skill.sh agents unlink --include copilot --only copilot/builds
+```
+
+An unfiltered `install-linked` can edit ready skills in **both** the shared folder and every included folder. A recognized alias to the shared file is counted once. A separate `agent-wake` directory in an included folder can override the shared one, so the plan reports a conflict and linking stops. Omit that client or review the two copies. Unlinking intact guidance still works. `--include` never installs another core skill or follows custom configuration paths.
+
+Check discovery in a fresh session. In isolated local profiles, Gemini CLI, Copilot CLI, Grok Build and both OpenCode versions discovered the shared skill and a sample in each native folder. Check which skills your own profile enables. Some clients disable external folders or require workspace trust. Skill discovery does not establish tool access or start a background session. Use the [scoped tool](clients.md#more-cli-clients) for a running turn.
 
 ## Upgrade an earlier installation
 
@@ -72,8 +106,9 @@ The scanner runs locally. It uses the advertised purpose and common English and 
 
 | Client | Standard personal roots inspected |
 | --- | --- |
+| Shared (`agents`) | `~/.agents/skills` plus [explicitly included folders](#one-skill-for-several-clients) |
 | [Codex](https://developers.openai.com/codex/skills/) | `~/.agents/skills` and the local `~/.codex/skills` compatibility directory |
-| [Antigravity](https://antigravity.google/docs/skills/) | `~/.gemini/config/skills` plus the CLI and app compatibility roots under `.gemini` |
+| [Antigravity](https://antigravity.google/docs/skills/) | `~/.gemini/config/skills` plus the CLI and app compatibility roots under `.gemini`, including `~/.gemini/skills` shared with Gemini CLI |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills` |
 | [Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) | `~/.hermes/skills`, including one category level |
 

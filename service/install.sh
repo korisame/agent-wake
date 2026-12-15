@@ -135,7 +135,7 @@ fi
 if [ "$action" = install ] && [ "$loaded" = yes ] && [ -e "$manifest" ] && cmp -s "$exe" "$bin" && cmp -s "$tmp" "$plist" && same_helper; then
   echo 'Already installed'
   echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
-  echo 'For optional skill links, run sh packaging/skill.sh codex plan --table or substitute agy, claude or hermes.'
+  echo 'For optional skill links, run sh packaging/skill.sh agents plan --table or substitute codex, agy, claude or hermes.'
   exit 0
 fi
 if [ "$handoff" = yes ];then
@@ -177,7 +177,7 @@ if [ "$action" = install ]; then
   registered_here
   "$exe" --version
   echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
-  echo 'For optional skill links, run sh packaging/skill.sh codex plan --table or substitute agy, claude or hermes.'
+  echo 'For optional skill links, run sh packaging/skill.sh agents plan --table or substitute codex, agy, claude or hermes.'
 else
   rm -f "$exe" "$plist" "$manifest" "$helper"
   if launchctl print "$scope/$label" >/dev/null 2>&1; then die 'Service still registered'; fi

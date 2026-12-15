@@ -33,12 +33,12 @@ sh packaging/skill.sh codex check
 
 | Client argument | Skill location |
 | --- | --- |
-| `codex` | `~/.agents/skills/agent-wake/SKILL.md` |
+| `agents` or `codex` | `~/.agents/skills/agent-wake/SKILL.md` (one shared copy) |
 | `agy` | `~/.gemini/config/skills/agent-wake/SKILL.md` |
 | `claude` | `~/.claude/skills/agent-wake/SKILL.md` |
 | `hermes` | `~/.hermes/skills/agent-wake/SKILL.md` |
 
-Antigravity can discover a link but its sandbox may deny the linked file. Use a local copy. Installation does not enable models, change provider settings, create scheduled tasks, or grant access to data.
+The [shared skill](skill-links.md#one-skill-for-several-clients) works with Gemini CLI, GitHub Copilot CLI, Grok Build, OpenCode and Codex. Uninstalling it affects all clients using that copy. Antigravity can discover a link but its sandbox may deny the linked file. Use a local copy. Installation does not enable models, change provider settings, create scheduled tasks, or grant access to data.
 
 If other personal skills also wait for work, preview [skill links](skill-links.md) with `sh packaging/skill.sh codex plan --table`. The separate `install-linked` action opts in. Run `check-links` after a skill update. Before uninstalling the core, run `sh packaging/skill.sh codex unlink` to remove its intact managed links. Shared aliases can affect more than one client.
 

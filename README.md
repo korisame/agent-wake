@@ -141,13 +141,13 @@ For a recurring Mail watch, [review a sender and subject once](docs/quiet.md). W
 | Gemini CLI, GitHub Copilot CLI, Grok Build, OpenCode v1 and v2 | [Scoped MCP in a running turn](docs/clients.md#more-cli-clients) | Restart the caller with the same generation to retrieve a saved result |
 | Shell, service or another MCP client | `--target wait` with `await` or `mcp` | A caller can retrieve a durable result after reconnecting |
 
-For an agent, review [the skill](SKILL.md) and run `sh packaging/skill.sh codex install` from `service/`. Substitute `agy`, `claude` or `hermes` as appropriate. For an already running turn, [generate a client-specific MCP configuration](docs/clients.md#one-tool-for-one-generation). No default client or account is changed.
+For Codex, Gemini CLI, Copilot CLI, Grok Build and OpenCode, review [the skill](SKILL.md) and run `sh packaging/skill.sh agents install` from `service/`. They can discover [one shared copy](docs/skill-links.md#one-skill-for-several-clients). For a dedicated installation, substitute `agy`, `claude` or `hermes`. For an already running turn, [generate a client-specific MCP configuration](docs/clients.md#one-tool-for-one-generation). No default client or account is changed.
 
 ## Teach existing skills when to wait
 
 Already using an earlier version? [Upgrade a known, unmodified skill](docs/skill-links.md#upgrade-an-earlier-installation) or merge any local customizations first.
 
-After `sh verify.sh`, preview your personal skill folders locally. A release engineer can wait for a build, a support agent can pick up a reply, and a case worker can recheck an identity review after a trusted notification.
+After `sh verify.sh`, preview your personal skill folders locally. Use `agents` for the shared folder alone. The Codex example below also checks its own personal folder. A release engineer can wait for a build, a support agent can pick up a reply, and a case worker can recheck an identity review after a trusted notification.
 
 ```sh
 sh packaging/skill.sh codex plan --table

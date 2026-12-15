@@ -29,7 +29,7 @@ export PATH="$HOME/.local/bin:$PATH"
 agent-wake doctor --wait 45
 ```
 
-Per gli agenti usa `sh packaging/skill.sh codex install` e `sh packaging/skill.sh codex check`. Per gli altri client sostituisci `codex` con `agy`, `claude` o `hermes`. Scegli una copia locale per Antigravity, perché il suo ambiente isolato può rifiutare i collegamenti simbolici. Se esiste già una versione personalizzata confronta i file prima di aggiornare. L’installer non modifica le istruzioni globali o i permessi di macOS. Prima di un aggiornamento con attese attive consulta la sezione sul ripristino.
+Per Codex, Gemini CLI, GitHub Copilot CLI, Grok Build e OpenCode usa `sh packaging/skill.sh agents install` e `sh packaging/skill.sh agents check`. Tutti possono leggere [la stessa copia](../docs/skill-links.md#one-skill-for-several-clients) in `~/.agents/skills`. Rimuoverla ha effetto su tutti i client che la usano. Per gli altri client sostituisci `agents` con `agy`, `claude` o `hermes`. Scegli una copia locale per Antigravity, perché il suo ambiente isolato può rifiutare i collegamenti simbolici. Se esiste già una versione personalizzata confronta i file prima di aggiornare. L’installer non modifica le istruzioni globali o i permessi di macOS. Prima di un aggiornamento con attese attive consulta la sezione sul ripristino.
 
 ### Dashboard facoltativa
 
@@ -73,7 +73,7 @@ Se occorre cambiare l’identità di firma, attendi che il proprietario possa au
 
 Per una copia integra già installata, dopo `sh verify.sh` usa `sh packaging/skill.sh codex upgrade` e poi `check`. Il comando riconosce le revisioni pubblicate e conserva le personalizzazioni. Per una copia modificata confronta i file e integra solo i cambiamenti utili nella copia originale. L’aggiornamento del nucleo non modifica i collegamenti.
 
-Dopo `sh verify.sh`, chiedi un’anteprima locale con `sh packaging/skill.sh codex plan --table`. Togli `--table` per leggere il testo esatto. Usa il client desiderato tra `codex`, `agy`, `claude` e `hermes`.
+Dopo `sh verify.sh`, chiedi un’anteprima locale con `sh packaging/skill.sh codex plan --table`. Togli `--table` per leggere il testo esatto. Usa il client desiderato tra `agents`, `codex`, `agy`, `claude` e `hermes`. Con `agents` esamini solo la cartella condivisa. Puoi aggiungere le cartelle personali dei client, per esempio con `sh packaging/skill.sh agents plan --include gemini --include copilot --table`. Mantieni la stessa selezione per applicare o rimuovere le modifiche. Con `--only` puoi limitarle a una singola skill.
 
 ```sh
 sh packaging/skill.sh codex install-linked

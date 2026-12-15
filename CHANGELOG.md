@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install one shared skill with `sh packaging/skill.sh agents install`. Preview shared guidance independently of Codex and opt into native Gemini, Copilot, Grok or OpenCode folders with `--include`.
+
 - Generate scoped MCP settings for Gemini CLI, GitHub Copilot CLI, Grok Build and both OpenCode configuration formats. Use `--config stdio` for a minimal `mcpServers` fragment. Single waits and groups use the same selectors.
 
 - Wait for one new download or export from the dashboard with ⌘N. Add optional direct-parent exit detection to `listen` so a temporary wait can stop when its caller exits.
