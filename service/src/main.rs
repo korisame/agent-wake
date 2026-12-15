@@ -16,6 +16,7 @@ mod codex_rpc;
 mod dashboard;
 mod deadline;
 mod dispatch;
+mod duration;
 mod health;
 mod listen;
 mod listener;
@@ -96,8 +97,8 @@ enum Action {
         /// Also show matching inbound rows after this local message ID.
         #[arg(long, value_parser=clap::value_parser!(i64).range(0..))]
         after: Option<i64>,
-        /// Return on a new request message or after this many seconds.
-        #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=86400))]
+        /// Wait for a new message for up to one day. Use seconds or 15m, 1h, 1d.
+        #[arg(long, default_value_t=0, value_parser=duration::seconds::<0, 86400>)]
         wait: u64,
     },
     /// Preview or apply routine Mail templates from reviewed references, scoped to one watch.
@@ -114,7 +115,7 @@ enum Action {
     },
     /// Plan, apply, verify or remove narrowly scoped guidance in personal skills.
     Skills(skills::Options),
-    /// Register a one-shot wait. Use a UNIX timestamp for --until.
+    /// Register a wait with an optional --for duration or --until timestamp.
     Watch {
         #[arg(long, value_enum)]
         target: Target,
@@ -125,8 +126,12 @@ enum Action {
         agy_model: Option<String>,
         #[command(flatten)]
         hermes: hermes::Options,
+        /// Absolute deadline as a Unix timestamp in seconds.
         #[arg(long)]
         until: Option<i64>,
+        /// Duration from initial registration, such as 30m, 2h or 7d. Rearming keeps the first deadline.
+        #[arg(long="for", value_name="DURATION", conflicts_with="until", value_parser=duration::seconds::<1, {i64::MAX as u64}>)]
+        lifetime: Option<u64>,
         /// Last local numeric index row already processed.
         #[arg(long)]
         after: Option<i64>,
@@ -148,7 +153,7 @@ enum Action {
         #[arg(long)]
         service_only: bool,
         /// Allow a new listener to restore existing watches, using local notifications.
-        #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=300))]
+        #[arg(long,default_value_t=0,value_parser=duration::seconds::<0, 300>)]
         wait: u64,
     },
     /// Verify the pending skill-only invocation in this exact Codex turn.
@@ -195,23 +200,24 @@ enum Action {
         /// Consume a matched local result when the event itself is the goal. Single consumer only.
         #[arg(long, requires = "generation")]
         finish: bool,
-        #[arg(long, default_value_t = 3600)]
+        /// Time to wait here, in seconds or 15m, 2h, 1d. Capped at seven days.
+        #[arg(long, default_value_t=3600, value_parser=duration::seconds::<0, {u64::MAX}>)]
         timeout: u64,
     },
     /// Wait for any or all of 2 to 64 existing local watch generations.
     AwaitSet {
         #[command(flatten)]
         group: scope::Group,
-        /// Overall wait in seconds. Zero takes one snapshot. Watches stay intact.
-        #[arg(long,default_value_t=3600,value_parser=clap::value_parser!(u64).range(0..=604800))]
+        /// Overall wait, e.g. 60, 15m or 2h, up to 7d. Zero takes one snapshot. Watches stay intact.
+        #[arg(long,default_value_t=3600,value_parser=duration::seconds::<0, 604800>)]
         timeout: u64,
     },
     /// Expose a fixed set of wait generations through one read-only MCP tool.
     McpSet {
         #[command(flatten)]
         group: scope::Group,
-        /// Overall limit per call in seconds. Watches stay intact.
-        #[arg(long,default_value_t=45,value_parser=clap::value_parser!(u64).range(1..=86400))]
+        /// Overall limit per call, e.g. 45s or 2m, up to 1d. Watches stay intact.
+        #[arg(long,default_value_t=45,value_parser=duration::seconds::<1, 86400>)]
         timeout: u64,
         /// Print a scoped client configuration to stdout instead of serving.
         #[arg(long, value_enum)]
@@ -224,8 +230,8 @@ enum Action {
         id: String,
         #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
         generation: u32,
-        /// Each call ends after this many seconds. The watch remains available.
-        #[arg(long,default_value_t=45,value_parser=clap::value_parser!(u64).range(1..=86400))]
+        /// Limit per call, e.g. 45s or 2m, up to 1d. The watch remains available.
+        #[arg(long,default_value_t=45,value_parser=duration::seconds::<1, 86400>)]
         timeout: u64,
         /// Print a scoped client configuration to stdout instead of serving. Writes no settings.
         #[arg(long, value_enum)]
@@ -352,6 +358,9 @@ struct Job {
     stop_after: Option<u32>,
     since: i64,
     until: Option<i64>,
+    // Only for idempotent registration. The stored deadline always wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lifetime: Option<u64>,
     phase: Phase,
     emitted: bool,
     generation: u32,
@@ -519,6 +528,15 @@ impl Job {
     }
     fn check_identity(&self) -> Result<()> {
         uuid(&self.id)?;
+        if let Some(span) = self.lifetime {
+            ensure!(
+                span > 0
+                    && self
+                        .until
+                        .is_some_and(|end| u64::try_from(end).is_ok_and(|t| t > span)),
+                "invalid relative deadline"
+            );
+        }
         if let Some(pin) = &self.hermes {
             ensure!(
                 self.target == Target::Hermes,
@@ -918,6 +936,7 @@ fn main() -> Result<()> {
             agy_model,
             hermes,
             until,
+            lifetime,
             after,
             per_message,
             stop_after,
@@ -925,6 +944,10 @@ fn main() -> Result<()> {
             mut source,
         } => {
             source.normalize()?;
+            let until = match lifetime {
+                Some(span) => Some(duration::deadline(now(), span)?),
+                None => until,
+            };
             let manual = matches!(source, Source::Handoff(_) | Source::CheckIn { .. });
             let automatic_window = manual && until.is_none();
             let (stop_after, until) = if manual {
@@ -979,6 +1002,7 @@ fn main() -> Result<()> {
                 stop_after,
                 since: if after.is_some() { 0 } else { now() - 2 },
                 until,
+                lifetime,
                 phase: Phase::Starting,
                 emitted: false,
                 generation: 1,
@@ -1017,8 +1041,12 @@ fn main() -> Result<()> {
                             && old.stop_after == stop_after
                             && old.agy_model == job.agy_model
                             && old.hermes == job.hermes
-                            && (old.until == until
-                                || automatic_window && old.until.is_some_and(|v| v > now()))
+                            && (if let Some(span) = lifetime {
+                                old.lifetime == Some(span) && old.until.is_some_and(|v| v > now())
+                            } else {
+                                old.until == until
+                                    || automatic_window && old.until.is_some_and(|v| v > now())
+                            })
                             && old.case == job.case,
                         "equivalent active source already registered as {}",
                         old.id

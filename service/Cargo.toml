@@ -1,6 +1,6 @@
 [package]
 name = "agent-wake"
-version = "1.8.0"
+version = "1.9.0"
 description = "Event-driven waits and session resumption for local agents on macOS"
 repository = "https://github.com/korisame/agent-wake"
 license-file = "../LICENSE"

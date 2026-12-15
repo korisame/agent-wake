@@ -7,7 +7,7 @@
   <key>CFBundleExecutable</key><string>agent-wake-mail-reader</string>
   <key>CFBundleIconFile</key><string>MailReader.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>180</string>
-  <key>CFBundleShortVersionString</key><string>1.8.0</string>
+  <key>CFBundleVersion</key><string>190</string>
+  <key>CFBundleShortVersionString</key><string>1.9.0</string>
   <key>LSBackgroundOnly</key><true/>
 </dict></plist>

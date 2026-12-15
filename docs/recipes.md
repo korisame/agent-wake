@@ -2,13 +2,26 @@
 
 Start from [the local demo](../README.md#quick-start). These examples use shell variables for IDs and selectors you have independently verified. Run one recipe at a time. Put the global watch options **before** the source name.
 
+## How long to wait
+
+| You want to… | Use | What happens at the limit |
+| --- | --- | --- |
+| Wait in a terminal for up to 15 minutes | `listen --timeout 15m` | The command exits with status 124. No saved registration remains. |
+| Keep a watch for two hours from now | `watch --target wait --for 2h` | The listener stops observing. Inspect the expired result locally. |
+| Stop observing at a particular date and time | `watch --target wait --until "$epoch"` | Same hard deadline behavior. Verify the time zone and supply Unix seconds. |
+| Give one consumer 30 seconds to check a saved watch | `await "$id" --timeout 30s` | The consumer returns. The watch keeps its own deadline. |
+
+Use whole seconds or a single suffix. `90`, `90s`, `15m`, `2h` and `1d` are valid. Use `90m` for an hour and a half. A day is always 86,400 seconds. The existing limits in each command's help still apply.
+
+Choose either `--for` or `--until`. The registration receipt shows the resulting `until` timestamp. Retrying the same active registration with an equivalent duration returns the original ID and deadline. Reconnecting or rearming never extends it. A deadline only ends the wait. Schedule a separate action if the absence of an event requires a decision.
+
 ## Wait in a terminal
 
 Use `listen` for one short-lived wait owned by a terminal, a Shortcut or a tool that can keep a command open. The command is also available from the build directory before installation. It creates no Agent Wake store or saved registration.
 
 ```sh
 agent-wake listen --timeout 0 artifact "$output"
-agent-wake listen --timeout 600 artifact "$output" --bytes "$expected_size"
+agent-wake listen --timeout 10m artifact "$output" --bytes "$expected_size"
 ```
 
 The first command checks access and establishes a disposable baseline. `checked` says nothing about completion. The second waits for a new, stable file. Expect one line of JSON. A match returns exit code 0, a timeout returns 124 and an invalid or inaccessible source returns an error. The default is 300 seconds, with a maximum of 86400. Use `--ready` to print a separate `listening` line after subscription. A match detected on the first check can return immediately.
@@ -28,7 +41,7 @@ Before asking someone to complete a manual step, check for a reliable public con
 Register before the producer can finish. Capture the response as a unit. Use a unique signal name, the original directory and an explicit deadline.
 
 ```sh
-arm=$(agent-wake watch --target wait --until "$(($(date +%s)+3600))" signal "build-$(uuidgen)")
+arm=$(agent-wake watch --target wait --for 1h signal "build-$(uuidgen)")
 id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
 gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
 ```

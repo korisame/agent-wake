@@ -23,16 +23,21 @@ cd agent-wake
 
 ### Try it without installing
 
-Build the CLI and check that the lockfile stays nonempty and unchanged for 250 milliseconds. This example runs offline after the first build. It leaves no watch or background process.
+Build the CLI and watch a sample export arrive. This runs offline after the first build. It uses a temporary folder and leaves no watch or background process.
 
 ```sh
 cd service
-cargo build --release --locked
-aw="${CARGO_TARGET_DIR:-target}/release/agent-wake"
-"$aw" listen --timeout 10 artifact Cargo.lock --existing --quiet-ms 250
+sh packaging/first-wake.sh
 ```
 
-Look for `"state":"matched"`. For a real download, start `"$aw" listen --timeout 900 arrival "$HOME/Downloads" --extension pdf --prefix "Invoice-"` **before** requesting the file. Only a new matching file can trigger it. [Foreground waits and file safeguards](docs/recipes.md#wait-in-a-terminal).
+Look for `"state":"listening"` followed by `"state":"matched"`. The script starts the listener, waits for readiness and renames a partial CSV to its final name. It removes its own sample files on exit.
+
+For a real download, run this **before** requesting the file. Only a new matching file can trigger it. [Foreground waits and file safeguards](docs/recipes.md#wait-in-a-terminal).
+
+```sh
+aw="${CARGO_TARGET_DIR:-target}/release/agent-wake"
+"$aw" listen --ready --timeout 15m arrival "$HOME/Downloads" --extension pdf --prefix "Invoice-"
+```
 
 ### Install for waits that outlive a command
 
@@ -51,8 +56,7 @@ Run this one-shot exercise in the same shell. The producer and consumer can be s
 (
   set -eu
   name="demo-$(uuidgen)"
-  deadline=$(($(date +%s) + 120))
-  arm=$(agent-wake watch --target wait --until "$deadline" signal "$name")
+  arm=$(agent-wake watch --target wait --for 2m signal "$name")
   id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
   gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
   agent-wake emit "$id" --generation "$gen" --ending completed
@@ -101,7 +105,7 @@ Installing the app enables a local history of up to 100 closures and rearms. Pau
 | A local agent finishes its turn | [`turn`, `turn-hook`](docs/turns.md) | Follow one Codex, Antigravity, Claude Code, Hermes, Grok Build or OpenCode session. Gemini CLI and Copilot CLI can send a native callback. |
 | A usage window reaches a threshold | [`codex-usage`, `agy-usage`](docs/recipes.md#usage-thresholds) | Use Codex thread samples or Antigravity CLI quota data. These sources never redeem a reset. |
 
-For indexed messages, choose `--per-message` for a separate generation per distinct message. The default groups a burst. Counters and alerts can combine or miss arrivals. Use `--until` to set a hard deadline in Unix seconds. A timeout on `await` or MCP leaves the watch intact.
+For indexed messages, choose `--per-message` for a separate generation per distinct message. The default groups a burst. Counters and alerts can combine or miss arrivals. Set a [hard deadline](docs/recipes.md#how-long-to-wait) with `--for 2h` or `--until` and a Unix timestamp. A timeout on `await` or MCP leaves the watch intact.
 
 ## Let someone sign in and continue
 

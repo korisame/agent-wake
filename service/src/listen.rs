@@ -15,8 +15,8 @@ fn interrupted() -> bool {
 
 #[derive(clap::Args)]
 pub(super) struct Options {
-    /// Wall-clock limit in seconds. Zero checks access and the baseline only.
-    #[arg(long, default_value_t=300, value_parser=clap::value_parser!(u64).range(0..=86400))]
+    /// Limit in seconds or 15m, 2h, 1d. Zero checks access and the baseline only.
+    #[arg(long, default_value_t=300, value_parser=duration::seconds::<0, 86400>)]
     timeout: u64,
     /// Print a separate JSON line once subscribed, for a coordinated producer.
     #[arg(long)]

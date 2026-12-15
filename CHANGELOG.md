@@ -1,41 +1,42 @@
 # Change log
 
-## Unreleased
+## 1.9.0
 
-- Let `rearm --reviewed-count` use the count verified after reading a web inbox. A new arrival that restores the old total before the reader starts can now trigger the next generation.
+### First run and dashboard
 
-- Preserve the actual exit status when a very short command finishes during registration with the bundled time limit helper.
-
-- Observe a local Grok Build or OpenCode turn. Generate session-specific completion hooks for Gemini CLI and GitHub Copilot CLI. Bound a sequence of turns or generation-specific signals with `--stop-after`.
-
-- Install one shared skill with `sh packaging/skill.sh agents install`. Preview shared guidance independently of Codex and opt into native Gemini, Copilot, Grok or OpenCode folders with `--include`.
-
-- Generate scoped MCP settings for Gemini CLI, GitHub Copilot CLI, Grok Build and both OpenCode configuration formats. Use `--config stdio` for a minimal `mcpServers` fragment. Single waits and groups use the same selectors.
-
+- Try a real export event in a disposable folder with `sh packaging/first-wake.sh`. Use `--for 30m` to set a fixed lifetime from registration and short units such as `--timeout 15m` on foreground waits.
+- Add a small optional macOS dashboard with active watches, a review queue, bounded local history and an opt-in menu bar icon. Keep names hidden initially. A confirmed stop preserves a newer cycle or a result that arrived during confirmation.
 - Wait for one new download or export from the dashboard with ⌘N. Add optional direct-parent exit detection to `listen` so a temporary wait can stop when its caller exits.
-
-- Let a web counter report one loss of expected title motion. Keep the last confirmed count and flag the gap separately from an increase.
-
 - Let a person request a one-time recheck from the dashboard or CLI when there is no reliable automatic return event. A manual check-in cannot mark a browser watch as complete.
+- Add `listen` for a single foreground wait without installing a listener. Support one-time checks, cancellation with client cleanup and `arrival` for new stable files when a producer chooses the final name. Accept shell status via `emit --exit-code`.
+- Wait for a public marker in new complete lines of an append-only log. Keep directory access off the dashboard’s main thread and allow a menu-only launch without creating a window.
+
+### Chat, email and web counters
+
+- Read a direct WhatsApp for Mac chat using metadata, including late row updates. Add `window-badge` for a visible native counter and `app-alert` for app-wide macOS hints. Document Telegram Lite, Instagram web, Outlook and Exchange separately from Beeper.
+- Add `beeper-requests` for a single account's synced message requests, including new chats. Inspect local queue IDs without registering a watch, or observe new arrivals with the existing delivery and rearm workflow. Only requests exposed by the bridge are visible.
+- Let `rearm --reviewed-count` use the count verified after reading a web inbox. A new arrival that restores the old total before the reader starts can now trigger the next generation.
+- Add `web-badge` and `web-badge-check` for an increasing counter on a pinned browser page. Confirm changes using local Accessibility events, retain the last stable count across pauses and expose paused counters in `doctor`.
+- Add an opt-in empty-link rule for web inboxes. Test the zero-to-one transition in Safari and fix temporary window identification on hosts returning live window specifiers.
+- Let a web counter report one loss of expected title motion. Keep the last confirmed count and flag the gap separately from an increase.
+- Flag frozen web counters for review in the dashboard and health report. A stalled counter cannot satisfy a wait set or a scoped MCP call.
 - Document private, single-use file signals for workflows on another device. Test the local reader with synthetic cloud folder layouts.
 
-- Add a small optional macOS dashboard with active watches, a review queue, bounded local history and an opt-in menu bar icon. Keep names hidden initially. A confirmed stop preserves a newer cycle or a result that arrived during confirmation.
-- Add `listen` for a single foreground wait without installing a listener. Support one-time checks, cancellation with client cleanup and `arrival` for new stable files when a producer chooses the final name. Accept shell status via `emit --exit-code`.
-- Read a direct WhatsApp for Mac chat using metadata, including late row updates. Add `window-badge` for a visible native counter and `app-alert` for app-wide macOS hints. Document Telegram Lite, Instagram web, Outlook and Exchange separately from Beeper.
-- Add an opt-in empty-link rule for web inboxes. Test the zero-to-one transition in Safari and fix temporary window identification on hosts returning live window specifiers.
+### Agents and skills
+
+- Observe a local Grok Build or OpenCode turn. Generate session-specific completion hooks for Gemini CLI and GitHub Copilot CLI. Bound a sequence of turns or generation-specific signals with `--stop-after`.
+- Generate scoped MCP settings for Gemini CLI, GitHub Copilot CLI, Grok Build and both OpenCode configuration formats. Use `--config stdio` for a minimal `mcpServers` fragment. Single waits and groups use the same selectors.
+- Install one shared skill with `sh packaging/skill.sh agents install`. Preview shared guidance independently of Codex and opt into native Gemini, Copilot, Grok or OpenCode folders with `--include`.
+- Offer an explicit `packaging/skill.sh CLIENT upgrade` for unmodified earlier core skills. Preserve edited personal instructions, independently managed files and links.
 - Support explicit Antigravity quota samples and a foreground producer triggered by completed turns. Separate listener readiness from the full delivery verdict in `doctor`.
 - Verify the profile, provider, model, workspace and billing evidence for a dedicated Hermes session. Keep current-turn waits independent of provider. Update reviewed skill guidance for chat, Mail, downloads and long jobs.
-- Offer an explicit `packaging/skill.sh CLIENT upgrade` for unmodified earlier core skills. Preserve edited personal instructions, independently managed files and links.
 
-- Add `web-badge` and `web-badge-check` for an increasing counter on a pinned browser page. Confirm changes using local Accessibility events, retain the last stable count across pauses and expose paused counters in `doctor`.
-
-- Add `beeper-requests` for a single account's synced message requests, including new chats. Inspect local queue IDs without registering a watch, or observe new arrivals with the existing delivery and rearm workflow. Only requests exposed by the bridge are visible.
-- Preserve blocked readers during a live upgrade while transferring their deadline ownership to the new listener.
-- Run host readers from the private state directory so a live upgrade can release the installation folder. Keep the original workspace for delivery.
+### Reliability and upgrades
 
 - Include a Rust time limit helper for Macs without a usable system command or Homebrew coreutils. Check its integrity on use, test migration and restore it on failed upgrades.
-- Wait for a public marker in new complete lines of an append-only log. Keep directory access off the dashboard’s main thread and allow a menu-only launch without creating a window.
-- Flag frozen web counters for review in the dashboard and health report. A stalled counter cannot satisfy a wait set or a scoped MCP call.
+- Preserve the actual exit status when a very short command finishes during registration with the bundled time limit helper.
+- Run host readers from the private state directory so a live upgrade can release the installation folder. Keep the original workspace for delivery.
+- Preserve blocked readers during a live upgrade while transferring their deadline ownership to the new listener.
 
 ## 1.8.0
 

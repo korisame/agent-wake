@@ -39,6 +39,8 @@ For dashboard changes, build the current CLI and run `sh tests/dashboard.sh`. Ch
 
 ## Source release
 
+Both full macOS jobs build the source archive from the committed tree, check its digest and run the installation, dashboard, skill and restart tests from the extracted package. The minimum Rust job builds directly from the checkout. Keep the two paths usable without any local profile or preinstalled Agent Wake service.
+
 When updating the core `SKILL.md`, put the new SHA-256 of the reviewed file on the first line of `service/packaging/skill-revisions.txt`. Keep earlier published hashes below it so the opt-in upgrade can recognize unmodified installations. Verify that a changed user file and an altered release file are both refused. Record only hashes of public project revisions.
 
 Run these commands from `service/` in a clean, reviewed Git checkout on macOS. Use a recent Git with `ls-tree --format` and `archive --mtime`. Inspect the complete list in `packaging/source-files.txt`. Update it deliberately with each file addition or removal. Include the license and the versioned technical description. Do not copy a parent directory or its history to make a release.
@@ -77,6 +79,6 @@ No command above uploads a file, assigns a license or signs an archive. Validate
 
 - Review tracked files and history, including fixtures, generated assets and workflows. Exclude all runtime data and machine-specific instructions. Tests should use reserved domains and temporary identifiers.
 - Run a current RustSec audit against `Cargo.lock`. Run ShellCheck on the installer, package helpers and live-test scripts. Check the workflow with actionlint and zizmor. Review any scanner warnings manually.
-- Verify that `Cargo.toml`, `Cargo.lock`, the Mail Reader bundle, CLI and release notes agree. Archive the source from a reviewed Git tree. Extract to a different directory and run the checks on the extracted copy.
+- Verify that `Cargo.toml`, `Cargo.lock`, both app bundles, the CLI and the release notes agree. Archive the source from a reviewed Git tree. Extract to a different directory and run the checks on the extracted copy.
 - Keep source release checks distinct from local signature verification and notarized binary distribution. Document the client versions exercised, unresolved issues and any checks still needing an interactive login.
 - Verify licensing and third-party requirements, enable private vulnerability reporting where available and publish a SHA-256 digest alongside the reviewed archive. Never release a parent workspace, client profile or development history containing unrelated material.

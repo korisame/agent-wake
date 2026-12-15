@@ -16,6 +16,7 @@ fn job() -> Job {
         stop_after: None,
         since: 0,
         until: None,
+        lifetime: None,
         phase: Phase::Dispatching,
         emitted: true,
         generation: 7,

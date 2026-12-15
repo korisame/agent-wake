@@ -58,6 +58,8 @@ agent-wake watch --target wait web-badge --pid "$pid" --unique-window --origin "
 
 Confronta `count` con il valore visibile. Usa una sola registrazione, con `--target codex` se occorre riprendere direttamente la sessione verificata. In `show` controlla lettore, generazione, stato e `cursor.badge.available`. Se il contatore scompare o la scheda cambia, la copertura resta da verificare. Al ritorno verifica tutte le novità pertinenti dall’ultimo riscontro, anche se già lette. Il totale può includere altre conversazioni o restare uguale dopo letture simultanee. Gestisci solo il compito autorizzato, poi riattiva la stessa generazione con `rearm` o chiudila. Se la scheda originale è persa, verifica fonte e arretrati prima di sostituire l’attesa. Evita timer sovrapposti.
 
+Se dopo la lettura il totale scende e devi continuare, puoi usare `agent-wake rearm "$id" --generation "$gen" --reviewed-count "$conteggio"`. Passa solo l’ultimo totale confermato nella stessa casella sincronizzata. Se da quattro scende a tre e poi torna a quattro, la nuova generazione può rilevare l’arrivo. Mai dedurre zero da un numero assente o riutilizzare un valore fisso. Se il totale è salito, verifica prima le nuove attività. Rileggi `show` e conserva la nuova generazione.
+
 Solo se hai verificato che il titolo pubblico scorre in modo continuo quando il numero è positivo, puoi usare `--title-idle-seconds 300` con `--title-label`. La stessa opzione su `rearm "$id" --generation "$gen"` configura il limite per la generazione successiva. Usa zero sul riarmo per disattivarlo. Quando manca il movimento, `counter_stalled` nella ricevuta o `cursor.badge.stalled` in `show` indica un problema di osservazione. Il numero è l’ultimo noto. Controlla la scheda e gli arretrati prima di riarmare. Evita di ricreare il ciclo se il titolo resta fermo. Il movimento da solo non dimostra la sincronizzazione.
 
 ## Rientro da un passaggio manuale
@@ -99,7 +101,7 @@ Se manca un segnale automatico affidabile e la persona preferisce evitare un alt
 
 ## Registrazione
 
-Usa un solo comando adatto al caso, sostituendo la destinazione secondo il punto 4. Per un termine concordato aggiungi `--until "$epoch"` in secondi Unix prima della fonte, con fuso verificato. Il termine disattiva l’ascolto. Per un promemoria a una data o una scadenza con azione anche in assenza di eventi, usa lo scheduler del runtime quando autorizzato.
+Usa un solo comando adatto al caso, sostituendo la destinazione secondo il punto 4. Prima della fonte indica la durata concordata con `--for 30m` o `--for 2h`, oppure una data precisa con `--until "$epoch"` in secondi Unix, con fuso verificato. Verifica `until` nella ricevuta. Il riarmo conserva la scadenza iniziale, che disattiva l’ascolto. Il timeout di `await` limita solo il chiamante. Per un promemoria a una data o una scadenza con azione anche in assenza di eventi, usa lo scheduler del runtime quando autorizzato.
 
 ```sh
 AGENT_WAKE_WHATSAPP_PHONE="$numero" agent-wake watch --target codex --after "$mark" whatsapp

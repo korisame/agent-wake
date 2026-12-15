@@ -1,4 +1,4 @@
-# Agent Wake 1.8.0
+# Agent Wake 1.9.0
 
 [English quick start](../README.md) · [Esempi](../docs/recipes.md) · [Client e MCP](../docs/clients.md) · [Sicurezza](../SECURITY.md) · [Dashboard](../docs/dashboard.md) · [Chat, Outlook ed Exchange](../docs/inboxes.md)
 
@@ -117,14 +117,14 @@ Se manca un evento osservabile puoi registrare `agent-wake watch --target wait c
 ## Primo test senza modello
 
 ```sh
-id=$(agent-wake watch --target wait --until "$(($(date +%s)+90))" signal "first-run-$(uuidgen)" | plutil -extract id raw -o - -)
+id=$(agent-wake watch --target wait --for 90s signal "first-run-$(uuidgen)" | plutil -extract id raw -o - -)
 agent-wake emit "$id" --generation 1
 agent-wake await "$id" --generation 1 --timeout 5
 agent-wake finish "$id" --generation 1
 agent-wake doctor
 ```
 
-Si deve vedere `matched`, seguito dalla rimozione. Il timeout di `await` interrompe solo il chiamante. Il termine `--until` è un timestamp Unix che ferma l’ascolto senza generare un turno. Le azioni concordate a una data restano nello scheduler.
+Si deve vedere `matched`, seguito dalla rimozione. Il timeout di `await` interrompe solo il chiamante. Per fermare l’ascolto senza generare un turno scegli una durata dalla prima registrazione (`--for 90s`, `15m`, `2h` o `1d`) oppure una scadenza espressa in secondi Unix con `--until`. Il riarmo conserva la scadenza. Le azioni concordate a una data restano nello scheduler.
 
 ## Fermarsi al risultato
 

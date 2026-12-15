@@ -139,7 +139,8 @@ pub(super) struct Follow {
     /// Select the observed transcript. Usage always comes from the CLI login.
     #[arg(long, value_enum, default_value = "agy")]
     harness: Harness,
-    #[arg(long,default_value_t = 3600,value_parser = clap::value_parser!(u64).range(1..=604800))]
+    /// Time to follow, e.g. 30m or 1h. Maximum 7d.
+    #[arg(long,default_value_t=3600,value_parser=duration::seconds::<1, 604800>)]
     timeout: u64,
 }
 

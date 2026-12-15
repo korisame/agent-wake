@@ -43,6 +43,7 @@ service/packaging/DashboardIcon.swift
 service/packaging/MailReaderIcon.swift
 service/packaging/Reader-Info.plist
 service/packaging/dashboard.sh
+service/packaging/first-wake.sh
 service/packaging/reader.sh
 service/packaging/sbom.jq
 service/packaging/sbom.sh
@@ -65,6 +66,7 @@ service/src/codex_tests.rs
 service/src/dashboard.rs
 service/src/deadline.rs
 service/src/dispatch.rs
+service/src/duration.rs
 service/src/events.rs
 service/src/handoff.rs
 service/src/health.rs
@@ -119,6 +121,7 @@ service/tests/beeper_requests.rs
 service/tests/codex.rs
 service/tests/dashboard.rs
 service/tests/dashboard.sh
+service/tests/durations.rs
 service/tests/handoff.rs
 service/tests/hermes.sh
 service/tests/hermes_profiles.rs

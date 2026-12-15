@@ -46,17 +46,20 @@ jobs:
           RUST_VERSION: ${{ matrix.rust }}
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --no-self-update
-      - name: Verify the full local lifecycle
+      - name: Build and test the packaged source on a clean Mac
         if: matrix.full
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
         run: |
+          dist="$(sh packaging/source.sh)"
+          version="$(plutil -extract CFBundleShortVersionString raw -o - packaging/Reader-Info.plist)"
+          cd "$dist"
+          shasum -a 256 -c "Agent-Wake-$version-source.tar.gz.sha256"
+          tar -xzf "Agent-Wake-$version-source.tar.gz"
+          cd "agent-wake-$version/service"
           sh verify.sh
           cargo build --release --locked --example burst
           sh packaging/timeout.sh 120 target/release/examples/burst target/release/agent-wake 2
-      - name: Verify the committed source archive
-        if: matrix.full
-        run: sh packaging/source.sh
       - name: Test the minimum supported Rust version
         if: ${{ !matrix.full }}
         env:

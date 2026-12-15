@@ -1,8 +1,8 @@
-# Agent Wake 1.8.0 technical disclosure
+# Agent Wake 1.9.0 technical disclosure
 
 **Subject.** Durable event delivery to a specific agent session, with local classification, generation checks, and a return signal tied to a human-operated browser tab.
 
-**Origin.** [Agent Wake](https://github.com/korisame/agent-wake) by [korisame](https://github.com/korisame). This document and the corresponding source tree form one public technical description. The [v1.8.0 release](https://github.com/korisame/agent-wake/releases/tag/v1.8.0) identifies the release, its publication time, downloadable source and SHA-256 checksums. The [tagged source](https://github.com/korisame/agent-wake/tree/v1.8.0) includes the implementation, lockfile and tests.
+**Origin.** [Agent Wake](https://github.com/korisame/agent-wake) by [korisame](https://github.com/korisame). This document describes the accompanying source, lockfile and tests. The [original 1.8.0 disclosure](https://github.com/korisame/agent-wake/blob/v1.8.0/docs/technical-disclosure.md) is preserved at its own tag. See the [release history](https://github.com/korisame/agent-wake/releases) for publication times, versioned source archives and SHA-256 checksums. Each description applies to the implementation at that revision.
 
 The purpose of publishing these details is to make the implementation reproducible and available to cite as prior art. This document makes no claim about patentability, priority over other work or freedom to operate. The [license](../LICENSE) permits commercial use subject to its conditions.
 
@@ -56,6 +56,14 @@ The [dashboard projection](../service/src/dashboard.rs) separates current techni
 
 The [direct message reader](../service/src/whatsapp.rs) takes the committed high-water mark separately from reservations. It checks a bounded overlap for late changes and deduplicates stanza identifiers. An [application notification](../service/src/alerts.rs) or [native window title](../service/src/return_ui/window.rs) instead records a hint to revisit the actual source. A [quota producer](../service/src/agy_usage.rs) can react to completed turns and submit fractional thresholds without importing client credentials.
 
+## Session boundaries and callbacks
+
+The [turn observer](../service/src/turn.rs) binds a particular local session and establishes a cursor before reporting readiness. The producer can record several tool responses during one task. Each supported format has its own completion rule. For example, an [OpenCode 1 assistant update](../service/src/opencode.rs) needs a completion time and a final outcome. A later update for the same message can be suppressed by its stored fingerprint. Version 2 instead emits a separate idle outcome. Database identity, session creation time and sequence progression are checked before accepting new entries.
+
+Where the log does not establish completion, a [native callback](../service/src/turn_hook.rs) can address one pending signal. The invoking profile selects the session, watch and generation. The receiver ignores unrelated fields, rejects a retry or subagent marker and writes the accepted transition under the local state lock. An old callback cannot advance a new generation. A stopped watch cannot be recreated by a later callback. A client that exits without running its hook leaves the outcome unknown.
+
+The [relative duration parser](../service/src/duration.rs) converts a requested span into seconds. Registration records an absolute end and retains the span for retry comparison. The saved end governs expiry after restart or rearm. A caller's independent timeout can return control while the same event is still pending.
+
 ## Reproduce the boundaries
 
 Use a macOS user session with the [build prerequisites](../README.md#quick-start). From the root of the tagged checkout run the following. These checks use synthetic data and disposable homes. They need no live agent account.
@@ -82,5 +90,8 @@ The burst exercise holds an anchor watch, uses 63 more across four generations, 
 | Scoped private dashboard, raced delivery and stop | [Projection tests](../service/tests/dashboard.rs) and [native tests](../service/tests/DashboardTests.swift) |
 | Late message updates and notification withdrawal | [WhatsApp tests](../service/tests/whatsapp.rs) and [alert tests](../service/tests/alerts.rs) |
 | Scoped Hermes routing and quota samples | [Profile tests](../service/tests/hermes_profiles.rs) and [Antigravity tests](../service/tests/agy_usage.rs) |
+| Terminal markers, duplicates and native stop callbacks | [Turn tests](../service/tests/turn.rs) and [callback tests](../service/tests/turn_hook.rs) |
+| Original deadline across repeated registration and rearm | [Duration tests](../service/tests/durations.rs) |
+| Time limit and process cleanup | [Watchdog tests](../service/tests/timeout.rs) |
 
 Recovery is limited to state the source still exposes. A transient file can disappear while offline. A source can lose permission or change its schema. A UI marker can become stale after delivery. A receipt proves a particular stage of the protocol, never the success of the user's underlying task.

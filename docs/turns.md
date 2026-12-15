@@ -34,7 +34,7 @@ agent-wake listen --ready --timeout 1800 turn --harness opencode \
 
 The CLI uses a read-only SQLite connection. In v1 an assistant entry can say `stop` before the completion timestamp arrives. The observer waits for the timestamp, skips tool continuations and reports an explicit error as `failed`. In v2 a separate `idle` entry carries the outcome. The observer checks the database identity, session creation time and sequence. A detected reset or incompatible schema needs review.
 
-For either client, use `watch --target wait --until "$deadline" --stop-after 2` in place of `listen --ready --timeout 1800` to save a wait for two turns. Set `deadline` to a future Unix timestamp. Inspect each result before rearming. If a turn could have ended before registration, check the session immediately. Existing history is the baseline.
+For either client, use `watch --target wait --for 30m --stop-after 2` in place of `listen --ready --timeout 1800` to save a wait for two turns within 30 minutes. Inspect each result before rearming. If a turn could have ended before registration, check the session immediately. Existing history is the baseline.
 
 ## Native turn hooks
 
@@ -44,8 +44,7 @@ Use the [Gemini CLI hook configuration](https://geminicli.com/docs/hooks/writing
 
 ```sh
 client=gemini  # or copilot
-deadline=$(($(date +%s) + 1800))
-arm=$(agent-wake watch --target wait --until "$deadline" --stop-after 1 signal "turn-$(uuidgen)")
+arm=$(agent-wake watch --target wait --for 30m --stop-after 1 signal "turn-$(uuidgen)")
 id=$(printf '%s' "$arm" | plutil -extract id raw -o - -)
 gen=$(printf '%s' "$arm" | plutil -extract generation raw -o - -)
 agent-wake turn-hook --client "$client" --from-session "$sid" \

@@ -10,6 +10,7 @@ cargo fmt -- --check
 cargo clippy --locked --release --all-targets --all-features -- -D warnings
 cargo test --locked --release
 cargo build --locked --release
+sh packaging/first-wake.sh --built
 limit=$(sh packaging/timeout.sh)
 sh packaging/timeout.sh -k 1 5 /usr/bin/true
 release="${CARGO_TARGET_DIR:-target}/release"

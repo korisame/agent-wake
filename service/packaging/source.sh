@@ -25,6 +25,8 @@ locked=$(awk -F '"' '$2=="agent-wake" {getline; print $2; exit}' service/Cargo.l
 [ "$locked" = "$version" ] || die 'Check the lockfile version'
 reader=$(plutil -extract CFBundleShortVersionString raw -o - service/packaging/Reader-Info.plist)
 [ "$reader" = "$version" ] || die 'Check the reader version'
+dashboard=$(plutil -extract CFBundleShortVersionString raw -o - service/packaging/Dashboard-Info.plist)
+[ "$dashboard" = "$version" ] || die 'Check the dashboard version'
 epoch=${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct "$commit")}
 case "$epoch" in ''|*[!0-9]*) die 'Set SOURCE_DATE_EPOCH to Unix seconds';; esac
 case "${TMPDIR:-/tmp}" in /*) ;; *) die 'Absolute TMPDIR required';; esac
