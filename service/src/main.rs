@@ -110,6 +110,15 @@ enum Action {
     HandoffCheck(Box<agent_wake::handoff::Handoff>),
     /// Check the counter and tab pin without registering a watch.
     WebBadgeCheck(Box<agent_wake::web_badge::WebBadge>),
+    /// Preview a replacement tab for a blocked Codex web counter. Never follows an unconfirmed page.
+    RebindWeb {
+        id: String,
+        #[arg(long)]
+        generation: u32,
+        /// Fingerprint from a reviewed preview of this generation, page and count.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// Check that a delivered return still holds in the original tab. Never consumes it.
     HandoffVerify {
         id: String,
@@ -898,6 +907,13 @@ fn main() -> Result<()> {
                 peer.labels,
                 peer.quiet
             );
+        }
+        Action::RebindWeb {
+            id,
+            generation,
+            confirm,
+        } => {
+            recovery::rebind_web(&store, &uuid(&id)?, generation, confirm.as_deref())?;
         }
         Action::Recover { handoff, id } => {
             let filter = id.as_deref().map(uuid).transpose()?;

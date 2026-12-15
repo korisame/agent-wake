@@ -82,13 +82,31 @@ If you set `--stop-after 1`, a health event uses that one delivery. Acknowledgin
 
 The reader subscribes to native Accessibility events before comparing the current state with its saved count. When a binding first becomes available or returns from a pause, the reader validates it once more after two seconds. This catches label changes during setup even when the browser omits a notification. It does not start a polling loop. The reader coalesces changes, confirms an increase for at least half a second and waits two seconds before lowering its baseline. A burst can produce one wake. It never opens a page, reloads a site, reads a browser profile or requests notification forwarding. State contains counts, comparison fingerprints and technical references. Predictable fingerprints can be guessed. Keep state and command history private.
 
-Switching tabs, navigating away or losing the control can suspend coverage. Inspect `cursor.badge.available` and `doctor`'s `paused_web_badges`. A pause preserves the last count. On an interrupted local read the reader makes bounded reconnection attempts against the saved browser process, login, window and tab or document. A closed browser or missing original pin needs review. Use `recover` from an authorized host only when the same pin is still valid. Otherwise reconcile the inbox, stop the old registration and bind the new one.
+Switching tabs, navigating away or losing the control can suspend coverage. Inspect `cursor.badge.available` and `doctor`'s `paused_web_badges`. A pause preserves the last count. On an interrupted local read the reader makes bounded reconnection attempts against the saved browser process, login, window and tab or document. A closed browser or missing original pin needs review. Use `recover` from an authorized host only when the same pin is still valid. For a closed tab in the same browser, see the reviewed replacement procedure below. Otherwise reconcile the inbox before replacing the registration.
 
 After an interrupted read the observer retries after 2, 6, 20 and 60 seconds. If a failed read still takes at least 350 milliseconds, two additional delays of 90 and 180 seconds are available. Each requires another slow failure, the same browser instance and valid access. The existing deadline still applies. Normal operation has no periodic check.
 
 If the next retry falls beyond the command's verification window, the command can return a `retrying` receipt and a nonzero exit status. Keep the ID and generation. Inspect `show` for `armed` and an available count or for a new result. Reconcile any arrivals during the gap before relying on the watch. Avoid a second registration.
 
 The page must remain synchronized and the Mac must be awake for live observation. Some sites suppress updates in background windows or omit accessibility events. A frozen page can still display a valid counter. Test a real arrival before relying on coverage. The reader cannot reconstruct a count which rose and fell while the page or host was unavailable.
+
+### Replace a closed tab in the same browser
+
+Ordinary recovery never switches tabs. For a Codex web counter registered with `--unique-window`, the original session can review a replacement after the watch reaches `needs_host`. Reopen the intended inbox in one dedicated window. Verify the account, reconcile recent activity against the last handled message and check that the counter has finished synchronizing. A moving title alone is insufficient.
+
+```sh
+agent-wake rebind-web "$id" --generation "$gen"
+```
+
+The preview is read-only. Check its ID, generation and `count` against the verified inbox. Keep the private `confirm` value in a local variable. Apply only after review.
+
+```sh
+agent-wake rebind-web "$id" --generation "$gen" --confirm "$fingerprint"
+agent-wake show "$id"
+agent-wake doctor
+```
+
+Both steps require the same browser process and a single selection matching the saved origin, path and counter. A changed page, count, watch, competing binding or expired deadline invalidates confirmation. The reader keeps the ID, generation, destination and deadline. Its baseline is the smaller of the saved and reviewed counts. A rise can therefore deliver an event immediately. Check for that result before waiting again. If the original tab still exists, use `recover`. For another browser process, verify the backlog before replacing the watch. No browser handoff or already delivered event can be rebound.
 
 ## Reproduce the local test
 

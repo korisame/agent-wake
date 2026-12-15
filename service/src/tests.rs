@@ -731,7 +731,7 @@ fn counter_backoff_is_bounded_and_extends_only_for_slow_reads() {
     assert_eq!(observer::counter_backoff(usize::MAX, slow), None);
 }
 
-fn inbox_counter(home: &Path) -> Result<Job> {
+pub(super) fn inbox_counter(home: &Path) -> Result<Job> {
     use agent_wake::web_badge::{Control, Reading, WebBadge};
     let mut job = local_signal(home, "inbox");
     let mut rule = WebBadge {

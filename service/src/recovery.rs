@@ -121,6 +121,119 @@ pub fn attach(store: &Store, handoff: bool, selected: Option<&str>) -> Result<us
     }
     Ok(count)
 }
+// A user can close the tab while the browser remains open. A normal
+// recover must never pick a replacement. This explicit path requires two
+// stable reads in the same process and a reviewed, generation-bound receipt.
+fn blocked_web(job: &Job, generation: u32, session: Option<&str>) -> Result<()> {
+    job.check_generation(Some(generation))?;
+    ensure!(
+        job.target == Target::Codex && session == Some(job.session.as_str()),
+        "use the original Codex session"
+    );
+    ensure!(
+        job.phase == Phase::NeedsHost
+            && !job.emitted
+            && job.reader.is_none()
+            && !job.until.is_some_and(|end| end <= now())
+            && matches!(&job.source, Source::WebBadge(rule) if rule.unique_window)
+            && job.cursor.badge.is_some_and(|b| !b.available && !b.stalled),
+        "expected a blocked unique-window web counter without a pending delivery"
+    );
+    Ok(())
+}
+
+fn reviewed_tab(job: &Job, candidate: &Cursor) -> Result<(String, Job)> {
+    use sha2::{Digest, Sha256};
+    ensure!(
+        candidate.position == job.cursor.position && candidate.binding == job.cursor.binding,
+        "browser instance changed"
+    );
+    ensure!(
+        !candidate.stamp.is_empty() && candidate.stamp != job.cursor.stamp,
+        "original pin present, use recover"
+    );
+    let count = candidate
+        .badge
+        .filter(|b| b.available && !b.stalled)
+        .context("replacement counter unavailable")?
+        .count;
+    let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
+        "agent-wake/rebind/v1",
+        job,
+        &candidate.stamp,
+        count,
+    ))?));
+    let mut next = job.clone();
+    next.cursor.stamp.clone_from(&candidate.stamp);
+    // Never absorb a rise during the gap. A lower, reviewed count catches
+    // a replacement arrival that races the new reader's first observation.
+    let badge = next.cursor.badge.as_mut().context("missing counter")?;
+    badge.count = badge.count.min(count);
+    Ok((digest, next))
+}
+
+pub(super) fn rebind_web(
+    store: &Store,
+    id: &str,
+    generation: u32,
+    confirm: Option<&str>,
+) -> Result<()> {
+    let before = {
+        let _guard = store.lock("state.lock")?;
+        store.get(id)?
+    };
+    blocked_web(
+        &before,
+        generation,
+        std::env::var("CODEX_THREAD_ID").ok().as_deref(),
+    )?;
+    let Source::WebBadge(rule) = &before.source else {
+        bail!("expected web counter")
+    };
+    ensure!(
+        return_ui::badge::can_recover(rule.pid, &before.cursor),
+        "original browser process or host access unavailable"
+    );
+    // Use only the persisted selectors. No AX calls while state.lock is held.
+    let mut candidate = before.source.snapshot(&store.home, None)?;
+    return_ui::badge::preflight(rule, &mut candidate)?;
+    let (digest, next) = reviewed_tab(&before, &candidate)?;
+    {
+        let _guard = store.lock("state.lock")?;
+        ensure!(
+            !store.root.join(".maintenance").try_exists()?
+                && store.get(id)? == before
+                && !before.until.is_some_and(|end| end <= now()),
+            "watch changed, review again"
+        );
+        ensure!(
+            !store
+                .jobs(true)?
+                .iter()
+                .any(|j| j.id != id && next.overlaps(j)),
+            "another watch already uses this counter"
+        );
+        let Some(expected) = confirm else {
+            drop(_guard);
+            output!(
+                "{}",
+                serde_json::json!({
+                    "id":id, "generation":generation, "state":"preview", "confirm":digest,
+                    "count":candidate.badge.context("missing counter")?.count,
+                    "baseline":next.cursor.badge.context("missing counter")?.count
+                })
+            );
+            return Ok(());
+        };
+        ensure!(
+            digest == expected,
+            "replacement or count changed, review again"
+        );
+        replace(store, &next)?;
+    }
+    store.verify_arm(id)
+}
+
 pub fn note_start(store: &Store) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(&store.root)?;
     // SAFETY: getppid has no preconditions.
@@ -143,4 +256,106 @@ pub fn note_start(store: &Store) -> Result<()> {
     tmp.persist(store.root.join("listener.json"))?;
     File::open(&store.root)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod web_rebind_tests {
+    use super::*;
+    use crate::tests::inbox_counter;
+    use agent_wake::web_badge::Reading;
+
+    fn blocked(dir: &Path) -> Result<Job> {
+        let mut job = inbox_counter(dir)?;
+        job.target = Target::Codex;
+        job.session = Uuid::new_v4().to_string();
+        job.phase = Phase::NeedsHost;
+        job.cursor.position = 73;
+        job.cursor.binding = "same boot".into();
+        job.cursor.stamp = "old tab".into();
+        job.cursor.badge.as_mut().unwrap().observe(None);
+        Ok(job)
+    }
+
+    #[test]
+    fn only_the_original_pending_codex_counter_can_change_tabs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let job = blocked(dir.path())?;
+        let session = Some(job.session.as_str());
+        let check = |x: &Job| blocked_web(x, job.generation, session);
+        check(&job)?;
+        assert!(blocked_web(&job, job.generation, None).is_err());
+        assert!(blocked_web(&job, job.generation, Some("other")).is_err());
+        assert!(blocked_web(&job, job.generation + 1, session).is_err());
+        let reject = |edit: fn(&mut Job)| {
+            let mut other = job.clone();
+            edit(&mut other);
+            assert!(check(&other).is_err());
+        };
+        reject(|j| j.phase = Phase::Armed);
+        reject(|j| j.phase = Phase::Matched);
+        reject(|j| j.target = Target::Wait);
+        reject(|j| j.reader = Some(4));
+        reject(|j| j.emitted = true);
+        reject(|j| j.until = Some(now()));
+        reject(|j| {
+            j.source = Source::Signal {
+                name: "test".into(),
+            }
+        });
+        reject(|j| {
+            if let Source::WebBadge(r) = &mut j.source {
+                r.unique_window = false
+            }
+        });
+        reject(|j| j.cursor.badge = Some(Reading::initial(3)));
+        reject(|j| j.cursor.badge.as_mut().unwrap().mark_stalled());
+        Ok(())
+    }
+
+    #[test]
+    fn review_is_bound_to_the_original_job_exact_candidate_and_count() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let job = blocked(dir.path())?;
+        let mut page = job.cursor.clone();
+        page.stamp = "new tab".into();
+        page.badge = Some(Reading::initial(3));
+        let (digest, next) = reviewed_tab(&job, &page)?;
+        let mut expected = job.clone();
+        expected.cursor.stamp.clone_from(&page.stamp);
+        assert_eq!(next, expected);
+        assert_eq!(reviewed_tab(&job, &page)?.0, digest);
+        let mut other = job.clone();
+        other.generation += 1;
+        assert_ne!(reviewed_tab(&other, &page)?.0, digest);
+        assert_ne!(reviewed_tab(&blocked(dir.path())?, &page)?.0, digest);
+        let mut replaced = page.clone();
+        replaced.stamp = "another tab".into();
+        assert_ne!(reviewed_tab(&job, &replaced)?.0, digest);
+        let reject = |edit: fn(&mut Cursor)| {
+            let mut changed = page.clone();
+            edit(&mut changed);
+            assert!(reviewed_tab(&job, &changed).is_err());
+        };
+        reject(|v| v.position += 1);
+        reject(|v| v.binding.clear());
+        reject(|v| v.stamp.clear());
+        reject(|v| v.stamp = "old tab".into());
+        reject(|v| v.badge = None);
+        reject(|v| {
+            v.badge.as_mut().unwrap().observe(None);
+        });
+        reject(|v| v.badge.as_mut().unwrap().mark_stalled());
+        for (n, old, arrival) in [(4, 3, 4), (2, 2, 3)] {
+            page.badge = Some(Reading::initial(n));
+            let (hash, resumed) = reviewed_tab(&job, &page)?;
+            assert_ne!(hash, digest);
+            let mut reading = resumed.cursor.badge.unwrap();
+            assert_eq!(reading.count, old);
+            assert!(!reading.available);
+            assert!(reading.observe(Some(arrival)));
+            assert_eq!(reading.previous, Some(old));
+        }
+        assert_eq!(job.cursor.badge.unwrap().count, 3);
+        Ok(())
+    }
 }
