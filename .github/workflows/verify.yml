@@ -22,8 +22,7 @@ jobs:
   mac:
     name: ${{ matrix.runner }} / Rust ${{ matrix.rust }}
     runs-on: ${{ matrix.runner }}
-    # On Intel, Homebrew sometimes builds coreutils and OpenSSL from source.
-    timeout-minutes: ${{ matrix.runner == 'macos-26-intel' && 45 || 25 }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -47,22 +46,6 @@ jobs:
           RUST_VERSION: ${{ matrix.rust }}
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --no-self-update
-      - name: Prepare and verify the macOS timeout command
-        env:
-          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_ANALYTICS: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          if [[ ! -x /usr/bin/timeout && ! -x "$(brew --prefix)/opt/coreutils/bin/gtimeout" ]]; then
-            # Build independent test binaries while the runner provisions
-            # its watchdog. No tests run until both operations succeed.
-            cargo test --release --locked --no-run -j 2 &
-            tests=$!
-            brew install coreutils
-            wait "$tests"
-          fi
-          sh packaging/timeout.sh -k 1 5 /usr/bin/true
       - name: Verify the full local lifecycle
         if: matrix.full
         env:

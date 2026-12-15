@@ -19,6 +19,10 @@ mail-tests = []
 name = "agent-wake-mail-reader"
 path = "src/mail_reader.rs"
 
+[[bin]]
+name = "agent-wake-timeout"
+path = "src/timeout.rs"
+
 [dependencies]
 anyhow = "1"
 core-foundation = "0.10.1"

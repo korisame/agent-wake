@@ -134,7 +134,7 @@ Read `items` in argument order. Slot numbers start at 1. In the first result, sl
 | --- | --- |
 | `matched` | At least one member matched in `any` mode, or every member matched in `all` mode. Inspect every ready slot. A producer may report `failed` or `interrupted`. Verify the actual outcome. |
 | `timeout` | The group deadline elapsed with insufficient matches. Existing results and still-pending watches remain intact. Zero seconds takes one snapshot. |
-| `blocked` | A member expired, needs its host, failed, was removed or changed generation during the wait. Review every slot, including existing matches. This state takes priority over `matched`. |
+| `blocked` | A member expired, needs its host, failed, was removed, changed generation or reported a [stalled web counter](web-badge.md#detect-a-frozen-scrolling-title). Review every slot, including existing matches. This state takes priority over `matched`. |
 
 Only `matched` returns a successful process status. Invalid or stale references at startup fail before a group can be formed. Recreate the selection with the exact current generations after a rearm. The caller must remember the slot mapping privately. Finish unused alternatives only if their objective is also closed. A group never consumes results or cancels another caller's work. Direct session targets are ineligible because they already dispatch a turn.
 

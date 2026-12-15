@@ -31,6 +31,18 @@ Use ⌘1, ⌘2 or ⌘3 to change sections, ⌘F to search and ⌘R to refresh. A
 
 Enable **Menu bar icon** to keep a small status item after closing the window. Its menu shows counts and lets you reopen a section. Turn the switch off to return to window-only use. Closing the last window then exits the app. ⌘Q always quits the dashboard. Neither action stops any watch.
 
+A [stalled scrolling title](web-badge.md#detect-a-frozen-scrolling-title) appears under **Needs review**. Check the inbox directly before rearming. The last known number might be out of date.
+
+### Start with just the menu bar
+
+With the app closed, start the status item without loading a window or showing a Dock icon.
+
+```sh
+open -g "$HOME/Applications/Agent Wake.app" --args --menu-bar
+```
+
+Choose a section from the icon or open the app normally to show the window. This launch option applies to that session and leaves the saved switch unchanged. The menu shows counts only. Quit the dashboard from its menu when you finish.
+
 ### Ask the task to check again
 
 If a person is working in another app or on a phone and there is no reliable return event, register a separate, one-time check-in. Prefer [automatic return](handoff.md) when the page has a reliable public control. Choose exactly one route.

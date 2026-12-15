@@ -254,6 +254,9 @@ fn row(job: &Job, names: bool, pid: Option<u32>) -> Result<serde_json::Value> {
         Some("client closed") => Some("client_closed"),
         Some("session unavailable before delivery") => Some("session"),
         _ if job.phase == Phase::NeedsHost => Some("host"),
+        _ if job.stalled_counter() && !matches!(job.phase, Phase::Failed | Phase::Uncertain) => {
+            Some("counter_stalled")
+        }
         _ if job.phase.active() && job.cursor.badge.is_some_and(|b| !b.available) => Some("page"),
         _ if job.phase.active()
             && job.phase != Phase::Starting

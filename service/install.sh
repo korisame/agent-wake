@@ -15,10 +15,15 @@ exe="$HOME/.local/bin/agent-wake"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 scope="gui/$(id -u)"
 manifest="$base/install.sha256"
+helper="$base/agent-wake-timeout"
 { [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; } || die 'Run as a macOS login user'
 [ "$#" -le 1 ] || die 'Too many arguments'
 case "$HOME" in /*) ;; *) die 'Absolute HOME required';; esac
-if [ "$action" = install ]; then limit=$(sh packaging/timeout.sh); fi
+bundled=no
+if [ "$action" = install ]; then
+  limit=$(sh packaging/timeout.sh)
+  case "$limit" in */agent-wake-timeout) bundled=yes;; esac
+fi
 [ "$action" != install ] || { [ -f "$bin" ] && [ -x "$bin" ] && [ ! -L "$bin" ]; } || die 'Build the release first'
 uid=$(id -u)
 # Check each parent before creating anything below it. A hash file identifies
@@ -36,7 +41,7 @@ for p in "$HOME" "$HOME/Library" "$HOME/Library/Application Support" "$HOME/Libr
   managed_dir "$p" parent
 done
 for p in "$base" "$base/pending" "$base/results" "$base/quarantine"; do managed_dir "$p" private; done
-for p in "$exe" "$plist" "$manifest"; do
+for p in "$exe" "$plist" "$manifest" "$helper"; do
   [ ! -L "$p" ] || die "Unexpected link at $p"
   if [ -e "$p" ]; then
     { [ -f "$p" ] && [ "$(stat -f '%u:%l' "$p")" = "$uid:1" ]; } || die "Unexpected file at $p"
@@ -44,6 +49,20 @@ for p in "$exe" "$plist" "$manifest"; do
     [ "$((0$perms & 0022))" -eq 0 ] || die "Writable by others at $p"
   fi
 done
+write_hashes() {
+  if [ -f "$helper" ]; then
+    shasum -a 256 "$exe" "$plist" "$helper"
+  else
+    shasum -a 256 "$exe" "$plist"
+  fi
+}
+same_helper() {
+  if [ "$bundled" = yes ]; then
+    [ -x "$helper" ] && cmp -s "$limit" "$helper"
+  else
+    [ ! -e "$helper" ]
+  fi
+}
 registered_here() {
   launchctl print "$scope/$label" | sed 's/^[[:space:]]*//' | grep -Fx "program = $exe"
 }
@@ -62,10 +81,11 @@ cleanup() {
     }
     restore old-exe "$exe"
     restore old-plist "$plist"
+    restore old-helper "$helper"
     restore old-manifest "$manifest"
     if [ "$loaded" = yes ]; then launchctl bootstrap "$scope" "$plist"; fi
   fi
-  rm -f "$stage/new-plist" "$stage/new-exe" "$stage/new-manifest" "$stage/old-plist" "$stage/old-exe" "$stage/old-manifest"
+  rm -f "$stage/new-plist" "$stage/new-exe" "$stage/new-manifest" "$stage/old-plist" "$stage/old-exe" "$stage/old-manifest" "$stage/new-helper" "$stage/old-helper"
   rmdir "$stage"
   exit "$result"
 }
@@ -77,7 +97,10 @@ if launchctl print "$scope/$label" >/dev/null 2>&1; then
 fi
 if [ -e "$manifest" ]; then
   { [ -f "$exe" ] && [ -f "$plist" ]; } || die 'Incomplete install, inspect before recovery'
-  [ "$(shasum -a 256 "$exe" "$plist")" = "$(cat "$manifest")" ] || die 'Local changes detected, preserve and reconcile before updating'
+  current=$(write_hashes)
+  [ "$current" = "$(cat "$manifest")" ] || die 'Local changes detected, preserve and reconcile before updating'
+elif [ -e "$helper" ]; then
+  die 'Unmanaged time limit helper, inspect before recovery'
 elif [ -e "$plist" ] || [ -e "$exe" ] || [ "$loaded" = yes ]; then
   { [ "$action" = install ] && [ "$loaded" = yes ] && [ -f "$exe" ] && [ -f "$plist" ] && [ -n "${AGENT_WAKE_LEGACY_SHA256:-}" ] && [ "$(shasum -a 256 "$exe" | cut -d' ' -f1)" = "$AGENT_WAKE_LEGACY_SHA256" ]; } || die 'Unmanaged install, verify the existing binary first'
 elif [ "$action" = uninstall ]; then
@@ -109,7 +132,7 @@ if [ -e "$plist" ] && { [ ! -e "$manifest" ] || [ "$handoff" = yes ]; }; then
     plutil -replace ProcessType -string Standard "$tmp"
   fi
 fi
-if [ "$action" = install ] && [ "$loaded" = yes ] && [ -e "$manifest" ] && cmp -s "$exe" "$bin" && cmp -s "$tmp" "$plist"; then
+if [ "$action" = install ] && [ "$loaded" = yes ] && [ -e "$manifest" ] && cmp -s "$exe" "$bin" && cmp -s "$tmp" "$plist" && same_helper; then
   echo 'Already installed'
   echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
   echo 'For optional skill links, run sh packaging/skill.sh codex plan --table or substitute agy, claude or hermes.'
@@ -129,6 +152,8 @@ fi
 if [ -e "$exe" ]; then cp -p "$exe" "$stage/old-exe"; fi
 if [ -e "$plist" ]; then cp -p "$plist" "$stage/old-plist"; fi
 if [ -e "$manifest" ]; then cp -p "$manifest" "$stage/old-manifest"; fi
+if [ -e "$helper" ]; then cp -p "$helper" "$stage/old-helper"; fi
+if [ "$bundled" = yes ]; then install -m 700 "$limit" "$stage/new-helper"; fi
 if [ "$action" = install ]; then install -m 700 "$bin" "$stage/new-exe"; fi
 if [ "$loaded" = yes ]; then launchctl bootout "$scope/$label"; fi
 rollback=yes
@@ -140,7 +165,12 @@ fi
 if [ "$action" = install ]; then
   mv -f "$stage/new-exe" "$exe"
   mv -f "$tmp" "$plist"
-  shasum -a 256 "$exe" "$plist" > "$stage/new-manifest"
+  if [ "$bundled" = yes ]; then
+    mv -f "$stage/new-helper" "$helper"
+  elif [ -e "$stage/old-helper" ]; then
+    rm "$helper"
+  fi
+  write_hashes > "$stage/new-manifest"
   mv -f "$stage/new-manifest" "$manifest"
   if [ "$handoff" = yes ];then "$limit" -k 3 35 "$exe" recover --handoff;fi
   launchctl bootstrap "$scope" "$plist"
@@ -149,7 +179,7 @@ if [ "$action" = install ]; then
   echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
   echo 'For optional skill links, run sh packaging/skill.sh codex plan --table or substitute agy, claude or hermes.'
 else
-  rm -f "$exe" "$plist" "$manifest"
+  rm -f "$exe" "$plist" "$manifest" "$helper"
   if launchctl print "$scope/$label" >/dev/null 2>&1; then die 'Service still registered'; fi
   echo 'Uninstalled. Private state retained.'
 fi

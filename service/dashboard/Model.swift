@@ -5,6 +5,16 @@ import Foundation
 private let italian = Locale.preferredLanguages.first?.hasPrefix("it") == true
 func L(_ it: String, _ en: String) -> String { italian ? it : en }
 
+struct DashboardLaunch {
+    let menuOnly: Bool
+    let showIcon: Bool
+
+    init(arguments: [String], savedIcon: Bool) {
+        menuOnly = arguments.dropFirst().contains("--menu-bar")
+        showIcon = menuOnly || savedIcon
+    }
+}
+
 enum NamePrivacy {
     static let key = "hideCaseNames"
     // Only an explicit opt-in permits a named snapshot of the open window.
@@ -204,6 +214,7 @@ struct Watch: Decodable, Equatable {
             case "client_closed": return (L("App chiusa", "App closed"), .orange)
             case "unfiltered": return (L("Senza filtro", "Unfiltered"), .orange)
             case "page": return (L("Pagina in pausa","Page paused"), .orange)
+            case "counter_stalled": return (L("Contatore fermo","Counter stalled"), .orange)
             case "session": return (L("Sessione", "Session"), .orange)
             case "listener": return (L("Servizio fermo", "Service offline"), .orange)
             default: return (L("Da verificare", "Needs review"), .orange)
@@ -239,6 +250,8 @@ struct Watch: Decodable, Equatable {
         case "client_closed": return L("Riapri l’app di origine e verifica la ripresa dell’attesa.", "Reopen the source app and check that the watch resumes.")
         case "listener": return L("Verifica il servizio con agent-wake doctor.", "Check the service with agent-wake doctor.")
         case "page": return L("Riapri la scheda originale e verifica il contatore.", "Return to the original tab and check its counter.")
+        case "counter_stalled": return L("Il titolo ha smesso di scorrere. Verifica la casella e la sincronizzazione prima di riattivare l’attesa.",
+                                         "The title stopped scrolling. Check the inbox and sync status before rearming.")
         case "unfiltered": return L("Il lettore attuale non può filtrare gli eventi di routine.", "This reader cannot filter routine events.")
         case "session": return L("Verifica la sessione di destinazione prima di riprovare.", "Verify the destination session before retrying.")
         default: break

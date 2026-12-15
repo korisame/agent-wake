@@ -21,6 +21,10 @@
 - Preserve blocked readers during a live upgrade while transferring their deadline ownership to the new listener.
 - Run host readers from the private state directory so a live upgrade can release the installation folder. Keep the original workspace for delivery.
 
+- Include a Rust time limit helper for Macs without a usable system command or Homebrew coreutils. Check its integrity on use, test migration and restore it on failed upgrades.
+- Wait for a public marker in new complete lines of an append-only log. Keep directory access off the dashboard’s main thread and allow a menu-only launch without creating a window.
+- Flag frozen web counters for review in the dashboard and health report. A stalled counter cannot satisfy a wait set or a scoped MCP call.
+
 ## 1.8.0
 
 First standalone public source release. See the [technical disclosure](docs/technical-disclosure.md) for the design, limitations and reproduction steps. Commercial use is allowed under the [Agent Wake License 1.0](LICENSE).

@@ -8,7 +8,7 @@ For private reports include a version, macOS release, the affected component and
 
 ## Trust boundaries
 
-For process time limits the system command takes precedence. On systems without it, install Homebrew coreutils in a trusted, standard prefix. The CLI checks the resolved path and executable permissions. As with the client executables, the package manager and its installation directories must remain under trusted control.
+For process time limits Agent Wake checks the system command first, then known Homebrew coreutils paths. Keep these executables and directories under trusted control. On a Mac with neither command, a full build includes a [small Rust fallback](service/src/timeout.rs). The installer records its digest and the installed CLI checks its ownership, permissions and digest before use. Protect the build directory and `CARGO_TARGET_DIR` as you would the CLI itself. The service never selects a time limit program from the shell's `PATH`. The helper supervises a noninteractive process group. Processes that deliberately leave the group can outlive it.
 
 - **User and installation.** The product assumes one trusted macOS account, a reviewed build, trusted local client binaries and an uncompromised home directory. Same-user malware, a privileged attacker or a modified provider client are outside this boundary. Local file permissions and hash checks do not protect against a hostile account owner.
 - **External data.** Messages, sender names, subjects, attachments, filenames and agent output can contain instructions. They have no authority over the receiving session. Match selectors are routing aids. Verify identities and content through the original client before acting. A match never grants permission to send, pay, publish or change access.

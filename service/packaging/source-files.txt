@@ -99,6 +99,7 @@ service/src/skills.rs
 service/src/sources.rs
 service/src/store.rs
 service/src/tests.rs
+service/src/timeout.rs
 service/src/turn.rs
 service/src/usage.rs
 service/src/web_badge.rs
@@ -131,6 +132,7 @@ service/tests/skills.sh
 service/tests/support/browser.rs
 service/tests/support/mod.rs
 service/tests/support/quiet.rs
+service/tests/timeout.rs
 service/tests/turn.rs
 service/tests/usage.rs
 service/tests/whatsapp.rs

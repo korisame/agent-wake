@@ -3,7 +3,6 @@
 set -eu
 cd "$(dirname "$0")"
 [ "$(uname)" = Darwin ] || { echo 'Requires macOS' >&2; exit 1; }
-limit=$(sh packaging/timeout.sh)
 for entry in install.sh packaging/*.sh tests/*.sh; do sh -n "$entry"; done
 plutil -lint packaging/Reader-Info.plist
 plutil -lint packaging/Dashboard-Info.plist
@@ -11,6 +10,8 @@ cargo fmt -- --check
 cargo clippy --locked --release --all-targets --all-features -- -D warnings
 cargo test --locked --release
 cargo build --locked --release
+limit=$(sh packaging/timeout.sh)
+sh packaging/timeout.sh -k 1 5 /usr/bin/true
 release="${CARGO_TARGET_DIR:-target}/release"
 version=$(plutil -extract CFBundleShortVersionString raw -o - packaging/Reader-Info.plist)
 [ "$("$release/agent-wake" --version)" = "agent-wake $version" ] || {
@@ -18,6 +19,7 @@ version=$(plutil -extract CFBundleShortVersionString raw -o - packaging/Reader-I
   exit 1
 }
 sh tests/install.sh --reader
+sh tests/install.sh --portable
 sh tests/skills.sh
 [ "$(plutil -extract CFBundleShortVersionString raw -o - packaging/Dashboard-Info.plist)" = "$version" ]
 sh tests/dashboard.sh

@@ -59,7 +59,11 @@ The limit accepts 30 to 3600 seconds and persists across rearms. On rearm only, 
 
 The health event sets `counter_stalled: true` and `counter_available: false` in a receipt. Inspect `cursor.badge.stalled` in `show`. The retained number is the last known count and `previous` is absent. `await` returns a nonzero status and preserves the event even with `--finish`. A foreground `listen` reports `stalled` and exits unsuccessfully. For session delivery, the same private case is resumed for review.
 
+A scoped MCP call reports `unavailable` for that slot. With `await-set` or `mcp-set` the group reports `blocked`, even when another slot matched. Use `show` locally to verify why. The health check counts outstanding receipts under `stalled_web_badges`. The dashboard keeps them in **Needs review** until they are handled.
+
 Reconcile the correct inbox and verify that the page is synchronized before rearming. If the site has stopped scrolling by design, disable the option. Repeatedly rearming a frozen page can cause redundant reviews.
+
+If you set `--stop-after 1`, a health event uses that one delivery. Acknowledging it with `rearm` returns `finished`. Confirm the original objective separately and register a new watch if you still need it.
 
 ## Visibility and recovery
 

@@ -10,7 +10,7 @@ enum DashboardTests {
         }
     }
 
-    static func sample(checkIn: Bool = false) throws -> Snapshot {
+    static func sample(checkIn: Bool = false, stalled: Bool = false) throws -> Snapshot {
         let now = CalendarText.now
         func row(_ n: Int, _ source: String, _ phase: String, _ name: String?,
                  target: String = "codex", issue: String? = nil, deadline: Int64? = nil,
@@ -46,7 +46,8 @@ enum DashboardTests {
         ]
         let recent = [
             row(9,"signal","matched",nil,target:"wait",action:"finished"),
-            row(10,"telegram_alert","queued","support-review",age:300),
+            stalled ? row(10,"web_badge","matched",nil,target:"wait",issue:"counter_stalled")
+                    : row(10,"telegram_alert","queued","support-review",age:300),
             row(11,"turn","failed",nil,target:"agy",age:900),
             row(12,"mail","expired",nil,age:1050),
             row(13,"mail_set","resumed",nil,action:"rearmed",age:1800),
@@ -58,6 +59,14 @@ enum DashboardTests {
     }
 
     private static func model() throws {
+        for saved in [false,true] {
+            let normal = DashboardLaunch(arguments:["Agent Wake"],savedIcon:saved)
+            require(!normal.menuOnly && normal.showIcon == saved,"normal launch respects icon setting")
+            let accessory = DashboardLaunch(arguments:["Agent Wake","--menu-bar"],savedIcon:saved)
+            require(accessory.menuOnly && accessory.showIcon,"menu-only launch stays reachable")
+        }
+        require(!DashboardLaunch(arguments:["--menu-bar","--menu-bar=0"],savedIcon:false).showIcon,
+                "use an exact launch flag")
         let snapshot = try sample()
         let now = CalendarText.now
         let active = snapshot.watches(.active,now:now)
@@ -73,6 +82,9 @@ enum DashboardTests {
         require(active[1].matches("project feedback") && active[1].matches("PROJECT-FEEDBACK"),"search")
         require(active[2].origin == "Claude Code" && active[2].destination == "Antigravity","route")
         require(snapshot.watches(.attention,now:now).count == 2,"review")
+        let stuck = try sample(stalled:true).watches(.attention,now:now).filter { $0.issue == "counter_stalled" }
+        require(stuck.count == 1 && stuck[0].status(now).tone == .orange && stuck[0].note(now) != nil,
+                "a frozen title must not look like a new message")
         require(snapshot.watches(.attention,now:now+602).count == 3,"unconfirmed delivery")
         require(snapshot.watches(.attention,now:now+6001).count == 4,"deadline")
         require(snapshot.saved == 3 && snapshot.nextChange(after:now) != nil,"history")

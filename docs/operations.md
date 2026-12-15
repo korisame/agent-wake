@@ -4,14 +4,14 @@ Run commands in `service/` unless noted otherwise. Use a standard Mac login, no 
 
 ## Install and check
 
-Run `sh packaging/timeout.sh` in `service/` to check the timeout utility. It prefers the system binary. On macOS releases without it, use [Homebrew coreutils](https://formulae.brew.sh/formula/coreutils) with `brew install coreutils`. The installer and the installed service resolve the same fixed paths on Apple silicon and Intel. They check the executable's location, ownership and write permissions. Neither searches your shell's `PATH` for a substitute. Keep the selected tool installed while using the service.
+`sh verify.sh` builds and checks the time limit helper along with the CLI. The installer prefers `/usr/bin/timeout` or a compatible `gtimeout` already installed in a standard Homebrew location. When neither is present, it installs `agent-wake-timeout` in the private Agent Wake state directory and records its SHA-256 digest. This small Rust executable starts only to bound a command, then exits. It adds no login item. After building, run `sh packaging/timeout.sh` to see the selected path.
 
 ```sh
 xcode-select -p
-sh packaging/timeout.sh
 rustc --version
 cargo --version
 sh verify.sh
+sh packaging/timeout.sh
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 agent-wake doctor --wait 45
@@ -21,6 +21,8 @@ agent-wake list --all
 Rust 1.90 is the minimum tested compiler. Rust 1.98 is the release verification toolchain. The build uses a checked-in lockfile. `verify.sh` runs rustfmt, Clippy, release tests, local signing and installer checks. It builds the binaries but uses a temporary home and simulated registration for installation tests. It never submits a model turn. See [Contributing](../CONTRIBUTING.md) to work from a clean checkout.
 
 The installer manages `~/.local/bin/agent-wake` and `~/Library/LaunchAgents/local.agent-wake.listener.plist`. It checks user ownership, writable ancestors and prior installation digests, and keeps private state in `~/Library/Application Support/Agent Wake`. Each Codex destination can leave an empty `codex-<digest>.lock` inside the private state directory. The kernel releases the lock on process exit. Leave the file in place so concurrent writers always use the same inode. The user LaunchAgent can be registered without a running process while idle. The process starts on pending work and exits when the queue and in-flight workers are empty.
+
+A managed upgrade handles both the earlier two-file manifest and the optional helper. If you remove a selected external command, run the [upgrade procedure](#upgrade-and-remove) to install the bundled version. Keep the full release build together when using the CLI directly. For a failed integrity check, review the installation before making changes. Never put a substitute next to the CLI or edit a checksum to make it pass.
 
 For optional client instructions, choose a client and run the matching helper. It checks the complete source package for the skill and preserves links, customizations and unrelated files.
 
@@ -108,6 +110,7 @@ cancel  → remove the watch
 | `failed` or `uncertain` | Inspect both the original source and session. Reconcile any effect before a manual rearm or finish |
 | `expired` | The deadline passed without starting a new turn. Decide whether a new watch is still needed |
 | `unhandled` | A queue or completion receipt has had no acknowledgement for at least 15 minutes |
+| `stalled_web_badges` | A saved health event needs an inbox check. Included in `attention`. The listener itself can be healthy. |
 | `quarantined` | Inspect malformed state privately. Keep recovery copies and do not replay arbitrary JSON |
 
 An idle listener has no scheduled model checks. Kernel subscriptions are attached before snapshots. SQLite sources allow a trailing read after a burst. Selections with an explicit reconciliation interval, retries, deadlines, artifact stability and client timeouts use bounded timers. A job may start later if the same session is busy. The listener limits ordinary direct delivery to four concurrent sessions and accepts up to 64 active watches.

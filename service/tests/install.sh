@@ -15,6 +15,29 @@ export CARGO_TARGET_DIR="$scratch/build"
 mkdir -p "$HOME" "$scratch/bin" "$CARGO_TARGET_DIR/release"
 cp "$realbin" "$CARGO_TARGET_DIR/release/agent-wake"
 cp "$reader" "$CARGO_TARGET_DIR/release/agent-wake-mail-reader"
+guard="$CARGO_TARGET_DIR/release/agent-wake-timeout"
+cp "$(dirname "$realbin")/agent-wake-timeout" "$guard"
+if [ "${1:-}" = --portable ]; then
+  # Simulate a Mac without either external timeout. No runtime overrides.
+  fixture="$scratch/No external tools"
+  mkdir -p "$fixture/packaging"
+  cp "$project/install.sh" "$fixture/"
+  cp "$project/packaging/timeout.sh" "$fixture/packaging/"
+  : > "$fixture/packaging/timeouts.txt"
+  project=$fixture
+  [ "$(sh "$project/packaging/timeout.sh")" = "$(realpath "$guard")" ]
+  printf 'in\0put\n' > "$scratch/input"
+  sh "$project/packaging/timeout.sh" 5 /bin/cat < "$scratch/input" > "$scratch/output"
+  cmp "$scratch/input" "$scratch/output"
+  chmod 0777 "$guard"
+  if sh "$project/packaging/timeout.sh" >/dev/null 2>&1; then exit 1; fi
+  chmod 0700 "$guard"
+  mv "$guard" "$guard-real"
+  ln -s "$guard-real" "$guard"
+  if sh "$project/packaging/timeout.sh" >/dev/null 2>&1; then exit 1; fi
+  rm "$guard"
+  mv "$guard-real" "$guard"
+fi
 cat > "$scratch/bin/launchctl" <<'STUB'
 #!/bin/sh
 set -eu
@@ -44,7 +67,43 @@ chmod 0777 "$HOME/.local/bin"
 must_fail install
 chmod 0700 "$HOME/.local/bin"
 must_fail install extra
+state="$HOME/Library/Application Support/Agent Wake"
+helper="$state/agent-wake-timeout"
+if [ "${1:-}" = --portable ]; then
+  mkdir -p "$state"
+  touch "$helper"
+  must_fail install
+  test -e "$helper"
+  rm "$helper"
+fi
 install_service
+if [ "${1:-}" = --portable ]; then
+  cmp "$helper" "$guard"
+  test "$(stat -f '%Lp' "$helper")" = 700
+  test "$(wc -l < "$state/install.sha256")" -eq 3
+  "$helper" -k 1 3 /usr/bin/true
+  mv "$helper" "$scratch/saved"
+  ln -s "$scratch/saved" "$helper"
+  must_fail install
+  rm "$helper"
+  cp "$scratch/saved" "$helper"
+  printf 'changed' >> "$helper"
+  must_fail install
+  must_fail uninstall
+  mv -f "$scratch/saved" "$helper"
+  # A two-entry manifest from an earlier build can gain a helper. On
+  # bootstrap failure it must roll back without leaving one behind.
+  sed -i '' '3d' "$state/install.sha256"
+  rm "$helper"
+  touch "$HOME/reject"
+  must_fail install
+  test ! -e "$HOME/reject"
+  test ! -e "$helper"
+  test "$(wc -l < "$state/install.sha256")" -eq 2
+  shasum -c "$state/install.sha256"
+  install_service
+  cmp "$helper" "$guard"
+fi
 test "$(plutil -extract ProcessType raw "$HOME/Library/LaunchAgents/local.agent-wake.listener.plist")" = Standard
 install_service > "$scratch/repeat.log"
 grep -q 'Already installed' "$scratch/repeat.log"
@@ -53,7 +112,6 @@ cp "$HOME/registered" "$scratch/good-domain"
 sed -i '' 's/agent-wake$/agent-wake-other/' "$HOME/registered"
 must_fail uninstall
 mv "$scratch/good-domain" "$HOME/registered"
-state="$HOME/Library/Application Support/Agent Wake"
 mv "$state/results" "$state/prior"
 ln -s "$scratch/other" "$state/results"
 must_fail install
@@ -174,12 +232,17 @@ DATA
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$realbin" >"$CARGO_TARGET_DIR/release/agent-wake"
 must_fail install
 plist="$HOME/Library/LaunchAgents/local.agent-wake.listener.plist"
+update_manifest() {
+  set -- "$HOME/.local/bin/agent-wake" "$plist"
+  if [ -e "$helper" ]; then set -- "$@" "$helper"; fi
+  shasum -a 256 "$@" > "$state/install.sha256"
+}
 plutil -replace ProcessType -string Background "$plist"
 plutil -replace ThrottleInterval -integer 7 "$plist"
-shasum -a 256 "$HOME/.local/bin/agent-wake" "$plist" > "$state/install.sha256"
+update_manifest
 must_fail upgrade-live
 plutil -replace ThrottleInterval -integer 2 "$plist"
-shasum -a 256 "$HOME/.local/bin/agent-wake" "$plist" > "$state/install.sha256"
+update_manifest
 touch "$HOME/reject"
 must_fail upgrade-live
 test "$(plutil -extract ProcessType raw "$plist")" = Background
@@ -219,4 +282,5 @@ install_service uninstall
 test -e "$state/results/keep"
 test ! -e "$HOME/registered"
 test ! -e "$HOME/.local/bin/agent-wake"
+test ! -e "$helper"
 test ! -e "$state/.maintenance"

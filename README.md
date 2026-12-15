@@ -12,7 +12,7 @@ Agent Wake is a Rust CLI for macOS. Wait once in a terminal or install the per-u
 
 ## Quick start
 
-Use a regular macOS login with Xcode Command Line Tools and Rust 1.90 or later with rustfmt and Clippy. The first build fetches the locked crates. SQLite is bundled. No agent, mailbox or messaging account is needed for the demo. On Macs without `/usr/bin/timeout`, run `brew install coreutils` first. The service supports the standard Homebrew locations on Apple silicon and Intel.
+Use a regular macOS login with Xcode Command Line Tools and Rust 1.90 or later with rustfmt and Clippy. The first build fetches the locked crates. SQLite is bundled. No agent, mailbox or messaging account is needed for the demo. The release build includes a [time limit helper](docs/operations.md#install-and-check) for Macs without a compatible system command. No Homebrew installation is required.
 
 These instructions use the current `main` branch. For a [source release](https://github.com/korisame/agent-wake/releases), follow the README in that archive. Earlier versions have fewer commands. Skip these two lines if you already have the source.
 
@@ -65,7 +65,7 @@ Look for `"state":"matched"`, `"ending":"completed"` and a final `removed` line.
 
 ## Optional dashboard
 
-See what is listening, what needs attention and what finished. Search by source or destination, inspect a deadline, copy a watch ID or stop a pending wait. Keep the app in the menu bar if you like. Closing it leaves the listener running.
+See what is listening, what needs attention and what finished. Search by source or destination, inspect a deadline, copy a watch ID or stop a pending wait. Keep the app in the menu bar or [start with the icon alone](docs/dashboard.md#start-with-just-the-menu-bar). Closing it leaves the listener running.
 
 ![Agent Wake on macOS showing eight sample watches, with a Mail access issue at the top](docs/dashboard.png)
 

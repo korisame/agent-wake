@@ -408,3 +408,101 @@ fn group_configs_pin_order_mode_and_deadline_and_can_launch_the_same_scope() -> 
     assert_eq!(run(h, &["show", &one])?["phase"], "armed");
     Ok(())
 }
+
+#[test]
+fn stalled_counter_never_looks_like_an_inbox_match() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let temp = tempfile::tempdir()?;
+    let h = temp.path();
+    run(h, &["list"])?;
+    let make_receipt = |stalled: bool| -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut source: agent_wake::sources::Source = serde_json::from_value(json!({
+            "kind":"web_badge", "pid":17, "origin":"https://example.org",
+            "path":"/inbox", "label":"Inbox", "role":"link", "unique_window":true,
+            "title_label":"Messages", "title_idle_seconds":300
+        }))?;
+        source.normalize()?;
+        let job = json!({
+            "id":id, "session":"", "target":"wait", "cwd":h,
+            "source":source,
+            "cursor":{"position":0, "binding":"private-binding", "stamp":"private-stamp",
+                "last":null, "badge":{"count":4, "stalled":stalled, "available":!stalled}},
+            "since":5, "until":null, "phase":"matched", "emitted":true,
+            "generation":1, "worker":0, "changed":20, "attempts":0, "retry":0,
+            "fault":null, "reader":null
+        });
+        let file = h
+            .join("Library/Application Support/Agent Wake/results")
+            .join(&id);
+        fs::write(&file, serde_json::to_vec(&job)?)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        Ok(id)
+    };
+    let stale = make_receipt(true)?;
+    let good = make_receipt(false)?;
+    let first = format!("{stale}@1");
+    let second = format!("{good}@1");
+    for (id, state) in [(&good, "matched"), (&stale, "unavailable")] {
+        let mut client = Client::start(h, id, true, "5")?;
+        client.call(4)?;
+        client.expect(4, state)?;
+        client.eof()?;
+    }
+    for mode in ["any", "all"] {
+        let mut client =
+            Client::with_args(h, &["mcp-set", "--mode", mode, &first, &second], false)?;
+        client.call(4)?;
+        let report = client.set_reply(4, mode, "blocked")?;
+        client.eof()?;
+        assert_eq!(report["items"][0]["state"], "unavailable");
+        assert_eq!(report["items"][1]["state"], "matched");
+        let out = command(
+            h,
+            &[
+                "await-set",
+                "--mode",
+                mode,
+                "--timeout",
+                "0",
+                &first,
+                &second,
+            ],
+        )
+        .output()?;
+        ensure!(!out.status.success());
+        assert_eq!(serde_json::from_slice::<Value>(&out.stdout)?, report);
+    }
+    let out = command(
+        h,
+        &[
+            "await",
+            &stale,
+            "--generation",
+            "1",
+            "--timeout",
+            "0",
+            "--finish",
+        ],
+    )
+    .output()?;
+    ensure!(!out.status.success());
+    let visible = run(h, &["dashboard"])?;
+    let recent = visible["recent"].as_array().unwrap();
+    assert_eq!(recent.len(), 2);
+    for entry in recent {
+        if entry["id"] == stale {
+            assert_eq!(entry["issue"], "counter_stalled");
+        } else {
+            assert_eq!(entry["id"], good);
+            assert!(entry["issue"].is_null());
+        }
+    }
+    let health = command(h, &["doctor", "--service-only"]).output()?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&health.stdout)?["stalled_web_badges"],
+        1
+    );
+    ensure!(!visible.to_string().contains("private-"));
+    Ok(())
+}

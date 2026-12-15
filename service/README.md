@@ -20,7 +20,7 @@ Con `listen` il processo termina al primo riscontro. Non salva l’attesa e non 
 
 ## Installazione
 
-Scompatta il pacchetto sorgente e apri la cartella `service`. Servono una sessione grafica macOS, gli strumenti da riga di comando di Xcode (incluso Swift per il lettore facoltativo), Rust 1.90 o successivo con rustfmt e Clippy. Se manca `/usr/bin/timeout`, installa gli strumenti GNU con `brew install coreutils` prima della verifica. Il pacchetto compila SQLite insieme alla CLI. La configurazione provata è macOS 27.2 su Apple Silicon con Rust 1.98. Il primo build scarica i crate fissati in Cargo.lock.
+Scompatta il pacchetto sorgente e apri la cartella `service`. Servono una sessione grafica macOS, gli strumenti da riga di comando di Xcode (incluso Swift per il lettore facoltativo), Rust 1.90 o successivo con rustfmt e Clippy. Se mancano sia `/usr/bin/timeout` sia una versione compatibile di GNU coreutils, la compilazione include un piccolo eseguibile Rust per limitare la durata dei comandi. Non serve installare Homebrew. Il pacchetto compila SQLite insieme alla CLI. La configurazione provata è macOS 27.2 su Apple Silicon con Rust 1.98. Il primo build scarica i crate fissati in Cargo.lock.
 
 ```sh
 sh verify.sh
@@ -41,6 +41,8 @@ open "$HOME/Applications/Agent Wake.app"
 ```
 
 Nella finestra puoi vedere le attese attive, quelle da verificare e la cronologia. Cerca una fonte o una destinazione, apri una riga per i dettagli e copia l’ID. I nomi dei casi sono nascosti all’avvio iniziale. L’icona nella barra dei menu si attiva dall’interruttore in basso. Se attiva, puoi chiudere la finestra lasciando disponibile il menu. ⌘Q chiude la dashboard. Il servizio continua a funzionare.
+
+Per avviare direttamente la sola icona, ad app chiusa usa `open -g "$HOME/Applications/Agent Wake.app" --args --menu-bar`. Puoi aprire la finestra dal menu. Questa scelta vale fino all’uscita e mantiene l’impostazione salvata.
 
 Puoi fermare una singola attesa ancora pendente dalla sua scheda. Il comando richiede conferma e controlla la generazione. Se nel frattempo arriva un risultato o parte una consegna, lo preserva.
 

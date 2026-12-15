@@ -4,6 +4,8 @@ import AppKit
 final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private static let showMenu = "showInMenuBar"
     private let preferences = UserDefaults.standard
+    private lazy var launch = DashboardLaunch(arguments:CommandLine.arguments,
+                                              savedIcon:preferences.bool(forKey:Self.showMenu))
     private var window: NSWindow?
     private var panel: Dashboard?
     private var status: NSStatusItem?
@@ -24,14 +26,14 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         let app = NSApplication.shared
         let delegate = AgentWake()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(delegate.launch.menuOnly ? .accessory : .regular)
         withExtendedLifetime(delegate) { app.run() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = mainMenu()
-        if preferences.bool(forKey:Self.showMenu) { setMenu(true) }
-        present()
+        if launch.showIcon { setMenu(true,save:false) }
+        if launch.menuOnly { refresh() } else { present() }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(refresh),
             name:NSWorkspace.didWakeNotification,object:nil)
         for name: Notification.Name in [.NSCalendarDayChanged, .NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
@@ -138,6 +140,7 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         let attention = snapshot?.watches(.attention,now:CalendarText.now).count ?? 0
         let warning = failed || attention > 0 || (snapshot?.quarantined ?? 0) > 0 || snapshot?.history == "unavailable"
         let summary = failed ? L("Stato non verificato","Status unavailable") :
+            snapshot == nil ? L("Caricamento…","Loading…") :
             L("\(snapshot?.active.count ?? 0) attive · \(attention) da verificare",
               "\(snapshot?.active.count ?? 0) active · \(attention) need review")
         let image = NSImage(systemSymbolName:warning ? "exclamationmark.circle" : "waveform.path.ecg",
@@ -157,8 +160,8 @@ final class AgentWake: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         refresh()
     }
 
-    private func setMenu(_ enabled: Bool) {
-        preferences.set(enabled,forKey:Self.showMenu)
+    private func setMenu(_ enabled: Bool, save: Bool = true) {
+        if save { preferences.set(enabled,forKey:Self.showMenu) }
         if enabled && status == nil {
             let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
             let menu = NSMenu(title:"Agent Wake")

@@ -85,9 +85,10 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         .iter()
         .filter(|j| matches!(j.phase, Phase::Queued | Phase::Resumed) && j.changed < now() - 900)
         .count();
-    let failed = results
+    let stalled = results.iter().filter(|j| j.stalled_counter()).count();
+    let attention = results
         .iter()
-        .filter(|j| matches!(j.phase, Phase::Failed | Phase::Uncertain))
+        .filter(|j| j.stalled_counter() || matches!(j.phase, Phase::Failed | Phase::Uncertain))
         .count();
     let launch_ok = live.is_empty()
         || listener.as_ref().is_some_and(|s| {
@@ -107,7 +108,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     });
     let service_ready =
         registered && launch_ok && !hooks.contains(&"invalid") && invalid + quarantine == 0;
-    let ok = service_ready && failed + unattended == 0;
+    let ok = service_ready && attention + unattended == 0;
     let recovering = registered
         && !hooks.contains(&"invalid")
         && quarantine == 0
@@ -124,9 +125,10 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         "unfiltered":live.iter().filter(|j|j.runtime.bridge && j.runtime.unfiltered).count(),
         "registered":registered, "active":live.len(), "degraded":invalid,
         "paused_web_badges":paused_badges,
+        "stalled_web_badges":stalled,
         "paused_window_badges":paused_windows,
         "lifecycle":{"beeper":hooks[0], "mail":hooks[1]},
-        "attention":failed, "unhandled":unattended, "quarantined":quarantine,
+        "attention":attention, "unhandled":unattended, "quarantined":quarantine,
         "codex":dispatch::codex_path(&store.home).is_ok(),
         "codex_skill":codex::skill_path(&store.home).is_ok(),
         "hermes":hermes::path(&store.home).is_ok(),

@@ -361,6 +361,11 @@ struct Job {
     runtime: recovery::Runtime,
 }
 impl Job {
+    // A frozen title is a request to check the source, never a new message.
+    fn stalled_counter(&self) -> bool {
+        self.cursor.badge.is_some_and(|reading| reading.stalled)
+    }
+
     fn can_check_in(&self) -> bool {
         matches!(self.source, Source::CheckIn { .. })
             && self.phase == Phase::Armed
@@ -1074,7 +1079,7 @@ fn main() -> Result<()> {
                 );
             }
             let j = store.wait(&id, timeout, false, generation)?;
-            if j.cursor.badge.is_some_and(|b| b.stalled) {
+            if j.stalled_counter() {
                 summary(&j)?;
                 bail!("rotating counter stalled, result retained for review")
             }
