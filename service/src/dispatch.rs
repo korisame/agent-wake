@@ -69,14 +69,21 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_codex_thread(home: &Path, session: &str) -> Result<()> {
+pub(super) fn codex_thread_active(home: &Path, session: &str) -> Result<bool> {
     let c = sources::read_db(&home.join(".codex/state_5.sqlite"))?;
     let active: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND archived=0)",
         [session],
         |r| r.get(0),
     )?;
-    ensure!(active, "unknown or archived Codex thread");
+    Ok(active)
+}
+
+pub(super) fn validate_codex_thread(home: &Path, session: &str) -> Result<()> {
+    ensure!(
+        codex_thread_active(home, session)?,
+        "unknown or archived Codex thread"
+    );
     Ok(())
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

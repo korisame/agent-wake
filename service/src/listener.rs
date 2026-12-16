@@ -19,6 +19,7 @@ pub(super) fn serve(store: Store) -> Result<()> {
     let mut workers: HashMap<(String, u32), worker::Worker> = HashMap::new();
     let mut publishers: HashMap<String, worker::Worker> = HashMap::new();
     let mut publication_retries = HashMap::<String, (u32, Instant)>::new();
+    let mut codex_turns = HashMap::<String, (agent_wake::turn::Turn, Cursor)>::new();
     {
         let _guard = store.lock("state.lock")?;
         store.repair()?;
@@ -26,6 +27,8 @@ pub(super) fn serve(store: Store) -> Result<()> {
     }
     while !STOP.load(Ordering::Relaxed) {
         let mut ev = Events::new()?;
+        ev.cancellation(libc::SIGTERM)?;
+        ev.cancellation(libc::SIGINT)?;
         ev.watch(&store.folder(true))?;
         ev.watch(&codex::outbox(&store))?;
         let mut finished = Vec::new();
@@ -35,7 +38,9 @@ pub(super) fn serve(store: Store) -> Result<()> {
             }
         }
         for key in finished {
-            workers.remove(&key);
+            if let Some(worker) = workers.remove(&key) {
+                worker.join();
+            }
         }
         let mut finished = Vec::new();
         for (id, worker) in &publishers {
@@ -44,22 +49,69 @@ pub(super) fn serve(store: Store) -> Result<()> {
             }
         }
         for id in finished {
-            publishers.remove(&id);
+            if let Some(worker) = publishers.remove(&id) {
+                worker.join();
+            }
+            if let Some(retries) = publication_retries.get_mut(&id) {
+                let delay = Duration::from_secs((1 << retries.0).min(30));
+                retries.1 = Instant::now() + delay;
+                retries.0 = (retries.0 + 1).min(5);
+            }
         }
         let queued = codex::queued_reports(&store, true)?;
         publication_retries.retain(|id, _| queued.iter().any(|report| &report.id == id));
+        codex_turns.retain(|session, _| queued.iter().any(|report| &report.session == session));
         let mut started_publisher = false;
         let mut next_publication = None::<Instant>;
         let mut seen = HashSet::new();
         for report in queued {
-            if publishers.len() >= 4 {
-                break;
+            if !seen.insert(report.session.clone()) {
+                continue;
             }
-            if !seen.insert(report.session.clone())
-                || publishers
-                    .values()
-                    .any(|worker| worker.session == report.session)
-            {
+            let active_publisher = publishers
+                .values()
+                .any(|worker| worker.session == report.session);
+            if !codex_turns.contains_key(&report.session) {
+                let turn = agent_wake::turn::Turn {
+                    harness: agent_wake::turn::Harness::Codex,
+                    from_session: report.session.clone(),
+                    from_profile: None,
+                    transcript: None,
+                };
+                if let Ok(cursor) = turn.snapshot(&store.home) {
+                    codex_turns.insert(report.session.clone(), (turn, cursor));
+                }
+            }
+            if active_publisher {
+                continue;
+            }
+            // Wake publication as soon as the occupied Codex thread records a
+            // completed or aborted turn instead of sleeping for the fallback backoff.
+            let mut drop_turn = false;
+            let mut completed = false;
+            if let Some((turn, cursor)) = codex_turns.get_mut(&report.session) {
+                if turn.subscribe(&store.home, cursor, &mut ev).is_ok() {
+                    loop {
+                        match turn.check(&store.home, cursor) {
+                            Ok(true) => completed = true,
+                            Ok(false) => break,
+                            Err(_) => {
+                                drop_turn = true;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    drop_turn = true;
+                }
+            }
+            if drop_turn {
+                codex_turns.remove(&report.session);
+            }
+            if completed && let Some(retries) = publication_retries.get_mut(&report.id) {
+                *retries = (0, Instant::now());
+            }
+            if publishers.len() >= 4 {
                 continue;
             }
             let retries = publication_retries
@@ -71,8 +123,6 @@ pub(super) fn serve(store: Store) -> Result<()> {
                     Some(next_publication.map_or(retries.1, |next| next.min(retries.1)));
                 continue;
             }
-            retries.1 = now + Duration::from_secs((1 << retries.0).min(60));
-            retries.0 = (retries.0 + 1).min(6);
             let id = report.id.clone();
             let s = store.clone();
             let publisher = worker::Worker::spawn(report.session.clone(), move || {
@@ -116,6 +166,7 @@ pub(super) fn serve(store: Store) -> Result<()> {
         let mut down = HashMap::new();
         let mut busy: HashSet<_> = workers
             .values()
+            .chain(publishers.values())
             .map(|worker| worker.session.clone())
             .collect();
         busy.extend(
@@ -139,8 +190,9 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 }
             }
             if let Some(l) = leases.get(&a)
-                && ev.process(l.pid).is_err()
+                && !l.alive(&ev)
             {
+                leases.remove(&a);
                 down.insert(a, "client process");
             }
         }
@@ -207,7 +259,7 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 if let Some(x) = j.until {
                     wait = wait.min(x - t)
                 }
-                if j.worker == pid {
+                if j.worker == pid || j.phase == Phase::Starting {
                     continue;
                 }
                 j.worker = pid;
@@ -336,6 +388,43 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 settle = Some(Instant::now() + Duration::from_millis(100));
             }
         }
+    }
+    // Drain active workers/publishers briefly on graceful stop so in-flight
+    // turns can finish and drop their Codex app-server cleanly within the
+    // 12-second prepare-upgrade --stopped window.
+    let drain_until = Instant::now() + Duration::from_secs(10);
+    while !workers.is_empty() || !publishers.is_empty() {
+        let ev = Events::new()?;
+        let mut done_workers = Vec::new();
+        for (key, worker) in &workers {
+            if !worker.running(&ev)? {
+                done_workers.push(key.clone());
+            }
+        }
+        for key in done_workers {
+            if let Some(worker) = workers.remove(&key) {
+                worker.join();
+            }
+        }
+        let mut done_publishers = Vec::new();
+        for (id, worker) in &publishers {
+            if !worker.running(&ev)? {
+                done_publishers.push(id.clone());
+            }
+        }
+        for id in done_publishers {
+            if let Some(worker) = publishers.remove(&id) {
+                worker.join();
+            }
+        }
+        if workers.is_empty() && publishers.is_empty() {
+            break;
+        }
+        let remaining = drain_until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        ev.wait(remaining)?;
     }
     Ok(())
 }

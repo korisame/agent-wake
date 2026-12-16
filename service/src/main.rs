@@ -1001,6 +1001,7 @@ fn main() -> Result<()> {
                 jobs.iter().all(|j| j.phase != Phase::Dispatching),
                 "delivery in progress"
             );
+            ensure!(!codex::publishing(&store)?, "publication in progress");
             output!("{} pending", jobs.len());
         }
         Action::Serve => return listener::serve(store),

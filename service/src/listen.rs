@@ -186,9 +186,12 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
             return Ok(false);
         }
         if let Some(client) = &lease {
-            ev.process(client.pid)?;
+            ensure!(client.alive(&ev), "client closed");
         }
         candidates.begin_foreground();
+        let prev_position = cursor.position;
+        let prev_labels = cursor.awaiting_labels.len();
+        let prev_requests = cursor.requests.clone();
         let matched = match &source {
             Source::Arrival(rule) => candidates.arrival(rule, 1, &mut cursor, &mut ev)?,
             Source::Handoff(rule) => pinned
@@ -232,6 +235,15 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         if ready {
             report(&source, "listening", &cursor, false)?;
             ready = false;
+        }
+        // A full page of duplicates can advance the cursor without matching.
+        // Drain subsequent pages before blocking on the next filesystem event.
+        if source.messages()
+            && (cursor.position > prev_position
+                || cursor.awaiting_labels.len() < prev_labels
+                || cursor.requests != prev_requests)
+        {
+            continue;
         }
         let mut limit = deadline.saturating_duration_since(Instant::now());
         if let Source::MailSet(filter) = &source

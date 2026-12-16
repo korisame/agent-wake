@@ -1022,3 +1022,69 @@ fn final_result(queued: bool) -> Result<()> {
     checked(aw().args(["finish", &id, "--generation", "1"]))?;
     Ok(())
 }
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn background_publication_wakes_promptly_after_long_busy_turn() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..4 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(!body.contains("FIXTURE_SKILL_ONLY"));
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    checked(aw().args(["codex-delivery", "background"]))?;
+    let (id, mut service) = arm_with(&home, &tid, "prompt-wake", &["--codex-idle-only"])?;
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    let handler = next(&format!("Agent Wake | {id} | 1."))?;
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let turn = desktop.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+    respond(handler, "PROMPT_WAKE_RESULT")?;
+    let outbox = home.join("Library/Application Support/Agent Wake/codex-outbox");
+    wait_until(|| fs::read_dir(&outbox).is_ok_and(|d| d.count() == 1))?;
+    // Hold the chat busy past the 1s + 2s + 4s backoff steps so the fallback
+    // timer has escalated to >= 8s before the human turn completes.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(fs::read_dir(&outbox)?.count(), 1);
+    assert!(receive.try_recv().is_err());
+
+    // Holding an exclusive lock on the outbox report blocks prepare-upgrade.
+    let ticket_path = fs::read_dir(&outbox)?.next().unwrap()?.path();
+    let held = fs::File::open(&ticket_path)?;
+    held.try_lock()?;
+    assert!(!aw().arg("prepare-upgrade").output()?.status.success());
+    drop(held);
+
+    let freed = Instant::now();
+    reply(human)?;
+    desktop.completed(&turn)?;
+    drop(desktop);
+    let publish_stream = next("PROMPT_WAKE_RESULT")?;
+    assert!(
+        freed.elapsed() < Duration::from_secs(5),
+        "publication waited on fallback backoff instead of waking on turn completion ({:?})",
+        freed.elapsed()
+    );
+    respond(publish_stream, "PROMPT_WAKE_RESULT")?;
+    ensure!(service.0.wait()?.success());
+    model.join().unwrap()?;
+    assert_eq!(fs::read_dir(&outbox)?.count(), 0);
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}

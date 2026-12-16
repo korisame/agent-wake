@@ -261,10 +261,15 @@ impl Source {
         else {
             return Ok(true);
         };
-        let mut file = fs::File::options()
+        let mut file = match fs::File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
         let start = file.metadata()?;
         if !start.is_file() || file_stamp(&start, true) != cursor.stamp {
             return Ok(false);
@@ -277,7 +282,11 @@ impl Source {
                 return Ok(false);
             }
             let size = remaining.min(block.len() as u64) as usize;
-            file.read_exact(&mut block[..size])?;
+            match file.read_exact(&mut block[..size]) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
             digest.update(&block[..size]);
             remaining -= size as u64;
         }

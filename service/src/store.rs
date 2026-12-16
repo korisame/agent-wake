@@ -4,6 +4,11 @@ use super::*;
 /// Release the advisory lock at the end of our own critical section.
 #[derive(Debug)]
 pub(super) struct Guard(File);
+impl Guard {
+    pub(super) fn new(file: File) -> Self {
+        Self(file)
+    }
+}
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -259,6 +264,43 @@ impl Store {
                 } else if !live && j.changed < now() - 7 * 86400 {
                     fs::remove_file(p)?;
                 }
+            }
+        }
+        // Clean up transient per-turn locks or worker bindings orphaned by SIGKILL.
+        // Live owners hold an exclusive flock on these files while in use.
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let stale_transient = name
+                .strip_prefix("codex-run-")
+                .and_then(|id| uuid(id).ok())
+                .is_some()
+                || name
+                    .strip_prefix("await-")
+                    .and_then(|s| s.strip_suffix(".lock"))
+                    .and_then(|id| uuid(id).ok())
+                    .is_some();
+            if !stale_transient {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(file) = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+            else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else { continue };
+            // SAFETY: geteuid has no preconditions.
+            if meta.is_file()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.nlink() == 1
+                && file.try_lock().is_ok()
+            {
+                let _ = fs::remove_file(&path);
+                let _ = file.unlock();
             }
         }
         Ok(())

@@ -9,6 +9,7 @@ pub fn doctor(store: &Store, wait: Duration, service_only: bool) -> Result<()> {
             events.watch(&store.root)?;
             events.watch(&store.folder(true))?;
             events.watch(&store.folder(false))?;
+            events.watch(&codex::outbox(store))?;
         }
         let (mut report, recovering) = snapshot(store)?;
         let remaining = end.saturating_duration_since(Instant::now());
@@ -90,7 +91,15 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         .iter()
         .filter(|j| j.stalled_counter() || matches!(j.phase, Phase::Failed | Phase::Uncertain))
         .count();
-    let launch_ok = live.is_empty()
+    let hooks = [App::Beeper, App::Mail].map(|app| match client::configured(app, &store.home) {
+        Ok(true) => "pinned",
+        Ok(false) => "disabled",
+        Err(_) => "invalid",
+    });
+    let codex_delivery = codex::delivery(store, None).ok();
+    let reports = codex::pending_reports(store).ok().map(|v| v.len());
+    let deferred = codex::queued_reports(store, false).ok().map(|v| v.len());
+    let launch_ok = (live.is_empty() && deferred == Some(0))
         || listener.as_ref().is_some_and(|s| {
             s["boot"].as_str() == recovery::boot().ok()
                 && s["parent"] == 1
@@ -100,24 +109,26 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
                     .as_u64()
                     .and_then(|p| recovery::birth(p as u32).ok())
                     == s["birth"].as_u64()
+                && (deferred.unwrap_or(0) == 0
+                    || s["pid"].as_u64().is_some_and(|p| {
+                        report
+                            .lines()
+                            .any(|line| line.trim() == format!("pid = {p}"))
+                    }))
         });
-    let hooks = [App::Beeper, App::Mail].map(|app| match client::configured(app, &store.home) {
-        Ok(true) => "pinned",
-        Ok(false) => "disabled",
-        Err(_) => "invalid",
-    });
-    let codex_delivery = codex::delivery(store, None).ok();
-    let reports = codex::pending_reports(store)?.len();
-    let deferred = codex::queued_reports(store, false)?.len();
     let service_ready = registered
         && launch_ok
         && codex_delivery.is_some()
+        && reports.is_some()
+        && deferred.is_some()
         && !hooks.contains(&"invalid")
         && invalid + quarantine == 0;
-    let ok = service_ready && attention + unattended + reports == 0;
+    let ok = service_ready && attention + unattended + reports.unwrap_or(1) == 0;
     let recovering = registered
         && !hooks.contains(&"invalid")
         && quarantine == 0
+        && reports.is_some()
+        && deferred.is_some()
         && !live.iter().any(|j| j.phase == Phase::NeedsHost)
         && (!launch_ok
             || live
@@ -142,4 +153,69 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         "agy":store.home.join(".local/bin/agy").is_file()
     });
     Ok((report, recovering))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn deferred_outbox_requires_live_listener_and_damaged_files_report_json() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().canonicalize()?)?;
+
+        // Empty pending and empty outbox: idle listener is allowed.
+        let (idle, _) = snapshot(&store)?;
+        assert_eq!(idle["current_login"], true);
+        assert_eq!(idle["codex_deferred_results"], 0);
+        assert_eq!(idle["codex_results"], 0);
+
+        // A valid queued report with no running listener must mark current_login false.
+        let id = Uuid::new_v4().to_string();
+        let session = Uuid::new_v4().to_string();
+        let ticket = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(format!("agent-wake/v1/{session}/{id}/1"));
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            uuid::Builder::from_custom_bytes(bytes)
+                .into_uuid()
+                .to_string()
+        };
+        let queued = codex::outbox(&store).join(&ticket);
+        fs::write(
+            &queued,
+            serde_json::to_vec(&serde_json::json!({
+                "session": session,
+                "id": id,
+                "generation": 1,
+                "answer": "ready"
+            }))?,
+        )?;
+        fs::set_permissions(&queued, fs::Permissions::from_mode(0o600))?;
+        let (pending_report, _) = snapshot(&store)?;
+        assert_eq!(pending_report["codex_deferred_results"], 1);
+        assert_eq!(pending_report["current_login"], false);
+        assert_eq!(pending_report["service_ready"], false);
+        assert_eq!(pending_report["ok"], false);
+
+        // Damaged outbox or result files degrade health JSON instead of crashing doctor.
+        fs::write(codex::outbox(&store).join("damaged"), b"not-json")?;
+        let (bad_outbox, recovering) = snapshot(&store)?;
+        assert!(bad_outbox["codex_deferred_results"].is_null());
+        assert_eq!(bad_outbox["service_ready"], false);
+        assert_eq!(bad_outbox["ok"], false);
+        assert!(!recovering);
+
+        fs::remove_file(codex::outbox(&store).join("damaged"))?;
+        fs::remove_file(&queued)?;
+        fs::write(store.root.join("codex-result-not-a-uuid.json"), b"{}")?;
+        let (bad_result, recovering) = snapshot(&store)?;
+        assert!(bad_result["codex_results"].is_null());
+        assert_eq!(bad_result["service_ready"], false);
+        assert_eq!(bad_result["ok"], false);
+        assert!(!recovering);
+        Ok(())
+    }
 }

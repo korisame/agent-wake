@@ -246,6 +246,21 @@ fn digest_rejects_replaced_files_links_and_cancellation_during_read() -> Result<
     })?);
     let current = src.snapshot(h, None)?;
     assert!(src.verify_digest(&current, || Ok(false))?);
+    // Truncating or deleting the file mid-hash returns false rather than erroring.
+    let mut trunc_reads = 0;
+    assert!(!src.verify_digest(&current, || {
+        trunc_reads += 1;
+        if trunc_reads == 2 {
+            fs::write(&path, b"short")?;
+        }
+        Ok(false)
+    })?);
+    fs::write(&path, &bytes)?;
+    let current = src.snapshot(h, None)?;
+    fs::remove_file(&path)?;
+    assert!(!src.verify_digest(&current, || Ok(false))?);
+    fs::write(&path, &bytes)?;
+    let current = src.snapshot(h, None)?;
     fs::rename(&path, h.join("other"))?;
     std::os::unix::fs::symlink(h.join("other"), &path)?;
     assert!(src.verify_digest(&current, || Ok(false)).is_err());

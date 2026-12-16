@@ -74,10 +74,25 @@ impl Rpc {
         let mut bytes = serde_json::to_vec(data)?;
         ensure!(bytes.len() <= 16 * 1024, "oversized request");
         bytes.push(b'\n');
-        self.input
-            .as_mut()
-            .context("closed Codex input")?
-            .write_all(&bytes)?;
+        let input = self.input.as_mut().context("closed Codex input")?;
+        let mut written = 0;
+        while written < bytes.len() {
+            match input.write(&bytes[written..]) {
+                Ok(0) => bail!("closed Codex input"),
+                Ok(n) => written += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let time = self
+                        .end
+                        .checked_duration_since(Instant::now())
+                        .context("Codex deadline")?;
+                    let ready = Events::new()?;
+                    ready.writable(input)?;
+                    ensure!(ready.wait(time)?, "Codex deadline");
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(())
     }
     // A partial frame must not disable the deadline. Arm the pipe only when
@@ -202,6 +217,90 @@ mod tests {
         peer.left = 2;
         peer.write(&json!({"id":3}))?;
         assert_eq!(peer.read().unwrap_err().to_string(), "Codex response limit");
+        Ok(())
+    }
+
+    #[test]
+    fn write_handles_full_nonblocking_pipe_and_respects_deadline() -> Result<()> {
+        // Fill a nonblocking pipe whose child never reads and verify write
+        // waits on EVFILT_WRITE until self.end rather than failing with WouldBlock.
+        let mut sleeper = Command::new("/bin/sleep")
+            .arg("5")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = sleeper.stdin.take().context("missing stdin")?;
+        let output = sleeper.stdout.take().context("missing stdout")?;
+        nonblocking(&input)?;
+        nonblocking(&output)?;
+        let mut stuck = Rpc {
+            child: sleeper,
+            input: Some(input),
+            output: BufReader::new(output),
+            end: Instant::now() + Duration::from_millis(120),
+            left: TOTAL,
+        };
+        let payload = json!({"id":1,"pad":"x".repeat(12 * 1024)});
+        let mut timed_out = false;
+        for _ in 0..32 {
+            match stuck.write(&payload) {
+                Ok(()) => {}
+                Err(e) => {
+                    assert_eq!(e.to_string(), "Codex deadline");
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+        assert!(timed_out, "pipe never filled to trigger WouldBlock wait");
+        drop(stuck);
+
+        // With a draining reader, writing well over the macOS pipe buffer
+        // succeeds cleanly across frames without WouldBlock errors.
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take().context("missing stdin")?;
+        let mut stdout = child.stdout.take().context("missing stdout")?;
+        nonblocking(&input)?;
+        let reader = std::thread::spawn(move || -> Result<usize> {
+            use std::io::Read;
+            std::thread::sleep(Duration::from_millis(40));
+            let mut total = 0;
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stdout.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total += n;
+            }
+            Ok(total)
+        });
+        let dummy = File::open("/dev/null")?;
+        // Spawn a second short-lived handle only to satisfy Rpc::output type.
+        let mut sink = Command::new("/bin/cat")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let sink_out = sink.stdout.take().context("missing stdout")?;
+        drop(dummy);
+        let mut peer = Rpc {
+            child,
+            input: Some(input),
+            output: BufReader::new(sink_out),
+            end: Instant::now() + Duration::from_secs(5),
+            left: TOTAL,
+        };
+        let frame = json!({"id":1,"pad":"y".repeat(12 * 1024)});
+        let frame_len = serde_json::to_vec(&frame)?.len() + 1;
+        for _ in 0..10 {
+            peer.write(&frame)?;
+        }
+        peer.input.take();
+        assert_eq!(reader.join().unwrap()?, frame_len * 10);
+        let _ = sink.wait();
         Ok(())
     }
 }

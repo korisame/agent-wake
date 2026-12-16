@@ -127,17 +127,18 @@ pub fn follow(
             cur.position += size as i64;
             Entry::Inline(&line)
         } else if size > limit {
-            let bytes = size + reader.skip_until(b'\n')?;
+            let skipped = reader.skip_until(b'\n')?;
+            let bytes = size + skipped;
             let next = cur.position + bytes as i64;
-            if next == end {
-                let mut b = [0];
-                f.read_exact_at(&mut b, (end - 1) as u64)?;
-                if b[0] != b'\n' {
-                    break;
-                }
+            ensure!(next <= end, "transcript truncated during read");
+            let mut b = [0];
+            f.read_exact_at(&mut b, (next - 1) as u64)?;
+            if b[0] != b'\n' {
+                ensure!(next == end, "transcript truncated during read");
+                break;
             }
             ensure!(
-                next > cur.position + size as i64 && next <= end,
+                next > cur.position + size as i64,
                 "transcript truncated during read"
             );
             let offset = cur.position as u64;
@@ -155,4 +156,44 @@ pub fn follow(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn long_line_requires_trailing_newline_before_advancing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stream.jsonl");
+        let mut file = File::create(&path)?;
+        let mut cur = snapshot(&path, "b".into())?;
+
+        // Incomplete line strictly longer than limit (64 bytes): must not advance.
+        file.write_all(&[b'a'; 128])?;
+        file.flush()?;
+        let mut seen = 0;
+        assert!(!follow(&path, &mut cur, 64, |_, _| {
+            seen += 1;
+            Ok(false)
+        })?);
+        assert_eq!((cur.position, seen), (0, 0));
+
+        // Finish the line with a newline and append a second short line.
+        file.write_all(b"\n{\"ok\":true}\n")?;
+        file.flush()?;
+        assert!(!follow(&path, &mut cur, 64, |entry, _| {
+            seen += 1;
+            if seen == 1 {
+                assert!(matches!(entry, Entry::Long { len: 129, .. }));
+            } else {
+                assert!(matches!(entry, Entry::Inline(b) if b == b"{\"ok\":true}\n"));
+            }
+            Ok(false)
+        })?);
+        assert_eq!(seen, 2);
+        assert_eq!(cur.position, 141);
+        Ok(())
+    }
 }

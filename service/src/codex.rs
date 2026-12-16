@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 #[path = "codex_background.rs"]
 mod background;
 pub(super) use background::{
-    Delivery, deliver_report, delivery, outbox, pending_reports, queued_reports, read_reports,
+    Delivery, deliver_report, delivery, outbox, pending_reports, publishing, queued_reports,
+    read_reports,
 };
 
 #[path = "codex_foreground.rs"]
@@ -197,6 +198,23 @@ fn writer_gate(store: &Store, job: &Job) -> Result<Option<store::Guard>> {
     store.lock(&key).map(Some)
 }
 
+// Separate from the handler gate so a background fork cannot block publishing
+// a finished report, while Direct delivery and outbox publication still
+// serialize exclusive ownership of the original Codex thread across processes.
+fn original_writer_gate(
+    store: &Store,
+    session: &str,
+    blocking: bool,
+) -> Result<Option<store::Guard>> {
+    let digest = hex::encode(Sha256::digest(uuid(session)?.as_bytes()));
+    let key = format!("codex-writer-{digest}.lock");
+    if blocking {
+        store.lock(&key).map(Some)
+    } else {
+        store.try_lock(&key)
+    }
+}
+
 fn current_dispatch(store: &Store, job: &Job) -> Result<()> {
     let _guard = store.lock("state.lock")?;
     ensure!(
@@ -246,10 +264,27 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
     let end = start + Duration::from_secs(900);
     let busy_until = start + Duration::from_secs(720);
     let mut delay = Duration::from_secs(2);
+    let mut turn_watch: Option<(agent_wake::turn::Turn, Cursor)> = None;
     loop {
-        let mut changes = Events::new()?;
-        if store.observed(&job.id, &mut changes).ok().as_ref() != Some(job) {
-            return Ok(State(Phase::NeedsHost));
+        {
+            let _guard = store.lock("state.lock")?;
+            if store.get(&job.id).ok().as_ref() != Some(job) {
+                return Ok(State(Phase::NeedsHost));
+            }
+        }
+        if job.codex_idle_only
+            && destination(job, mode) == Some(Delivery::Direct)
+            && turn_watch.is_none()
+        {
+            let turn = agent_wake::turn::Turn {
+                harness: agent_wake::turn::Harness::Codex,
+                from_session: job.session.clone(),
+                from_profile: None,
+                transcript: None,
+            };
+            if let Ok(cursor) = turn.snapshot(&store.home) {
+                turn_watch = Some((turn, cursor));
+            }
         }
         if let Some(outcome) = send_once(&store, job, end, mode)? {
             return Ok(outcome);
@@ -261,10 +296,48 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
         let until_watch_expires = job.until.map_or(remaining, |until| {
             Duration::from_secs(until.saturating_sub(now()).max(0) as u64)
         });
-        // Retry delivery of the saved event. No source reads or queued
-        // prompts occur here. The writer gate is free between attempts.
-        changes.wait(delay.min(remaining).min(until_watch_expires))?;
+        let next_try = Instant::now() + delay.min(remaining).min(until_watch_expires);
         delay = (delay * 2).min(Duration::from_secs(30));
+        // Retry delivery of the saved event. No source reads or queued prompts
+        // occur here. The writer gate is free between attempts. Wake early when
+        // the occupied Codex thread records a completed or aborted turn.
+        loop {
+            let mut changes = Events::new()?;
+            if store.observed(&job.id, &mut changes).ok().as_ref() != Some(job) {
+                return Ok(State(Phase::NeedsHost));
+            }
+            if let Some((turn, cursor)) = turn_watch.as_mut() {
+                if turn.subscribe(&store.home, cursor, &mut changes).is_ok() {
+                    let mut completed = false;
+                    let mut failed = false;
+                    loop {
+                        match turn.check(&store.home, cursor) {
+                            Ok(true) => completed = true,
+                            Ok(false) => break,
+                            Err(_) => {
+                                failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if failed {
+                        turn_watch = None;
+                    } else if completed {
+                        delay = Duration::from_secs(1);
+                        break;
+                    }
+                } else {
+                    turn_watch = None;
+                }
+            }
+            let wait = next_try.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                break;
+            }
+            if !changes.wait(wait)? {
+                break;
+            }
+        }
     }
 }
 
@@ -294,6 +367,11 @@ fn send_once(
     if mode != Delivery::Direct {
         return background::send(store, job, end, mode).map(Some);
     }
+    let _original = match original_writer_gate(store, &job.session, !job.codex_idle_only) {
+        Ok(Some(held)) => held,
+        Ok(None) => return Ok(None),
+        Err(_) => return Ok(Some(State(Phase::NeedsHost))),
+    };
     let Ok((mut rpc, route)) = prepare(store, job) else {
         return Ok(Some(State(Phase::NeedsHost)));
     };
@@ -313,6 +391,11 @@ fn send_once(
             skill_request(job, &path)
         }
         Route::Tool => {
+            if job.codex_idle_only
+                && !matches!(background::queue_empty(&mut rpc, 4, &job.session), Ok(true))
+            {
+                return Ok(None);
+            }
             // A busy writer may have delayed the wake. A stale panel must
             // not start a new model turn even if the first read succeeded.
             if job.in_app_browser() {
@@ -321,11 +404,7 @@ fn send_once(
                 }
                 current_dispatch(store, job)?;
             }
-            rpc.allow_turn(if job.codex_idle_only {
-                end
-            } else {
-                Instant::now() + Duration::from_secs(900)
-            });
+            rpc.allow_turn(end);
             tool_request(job)
         }
     };

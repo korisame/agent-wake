@@ -103,31 +103,40 @@ fn discard(dir: &File, temp: &CStr, m: &Metadata) -> Result<()> {
     }
     Ok(())
 }
+struct LockedFile(File);
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 pub fn replace(folder: &Path, before: &str, after: &str) -> Result<()> {
     ensure!(
         after.len() <= LIMIT as usize,
         "result exceeds the file size limit"
     );
     let dir = directory(folder)?;
-    let old = open(&dir, NAME, false)?;
-    old.try_lock().context("skill busy")?;
-    let m = old.metadata()?;
+    let old_file = open(&dir, NAME, false)?;
+    old_file.try_lock().context("skill busy")?;
+    let old = LockedFile(old_file);
+    let m = old.0.metadata()?;
     ensure!(
-        m.mode() & 0o200 != 0 && matches(&old, before.as_bytes())?,
+        m.mode() & 0o200 != 0 && matches(&old.0, before.as_bytes())?,
         "file changed since preview or read-only"
     );
     let name = CString::new(format!(".agent-wake-{}", uuid::Uuid::new_v4()))?;
-    let mut new = open(&dir, &name, true)?;
-    let n = new.metadata()?;
+    let new_file = open(&dir, &name, true)?;
+    let n = new_file.metadata()?;
+    let mut new: Option<LockedFile> = None;
     let staged = (|| -> Result<()> {
-        new.try_lock()?;
-        new.write_all(after.as_bytes())?;
+        new_file.try_lock()?;
+        let locked = new.insert(LockedFile(new_file));
+        locked.0.write_all(after.as_bytes())?;
         // Preserve access control entries and extended attributes but use the new modification time.
         // SAFETY: valid distinct descriptors, null requests a temporary copyfile state.
         let rc = unsafe {
             libc::fcopyfile(
-                old.as_raw_fd(),
-                new.as_raw_fd(),
+                old.0.as_raw_fd(),
+                locked.0.as_raw_fd(),
                 std::ptr::null_mut(),
                 libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
             )
@@ -135,16 +144,18 @@ pub fn replace(folder: &Path, before: &str, after: &str) -> Result<()> {
         if rc != 0 {
             return Err(io::Error::last_os_error().into());
         }
-        new.set_permissions(fs::Permissions::from_mode(m.mode() & 0o777))?;
-        new.sync_all()?;
+        locked
+            .0
+            .set_permissions(fs::Permissions::from_mode(m.mode() & 0o777))?;
+        locked.0.sync_all()?;
         ensure!(
-            m.gid() == new.metadata()?.gid() && matches(&new, after.as_bytes())?,
+            m.gid() == locked.0.metadata()?.gid() && matches(&locked.0, after.as_bytes())?,
             "staged skill differs"
         );
         ensure!(
             same(&m, &open(&dir, NAME, false)?.metadata()?)
                 && same(&n, &open(&dir, &name, false)?.metadata()?)
-                && matches(&old, before.as_bytes())?,
+                && matches(&old.0, before.as_bytes())?,
             "skill changed, preserving edits"
         );
         swap(&dir, &name)?;
@@ -154,6 +165,7 @@ pub fn replace(folder: &Path, before: &str, after: &str) -> Result<()> {
         discard(&dir, &name, &n)?;
         return Err(error);
     }
+    let new = new.expect("staged lock initialized");
     // The swap keeps the previous entry. Only discard it after checking both
     // identities, both byte streams and the parent. Preserve any competing edit.
     let ours = |leaf: &CStr, meta: &Metadata| {
@@ -163,15 +175,15 @@ pub fn replace(folder: &Path, before: &str, after: &str) -> Result<()> {
     };
     let ok = ours(NAME, &n)
         && ours(&name, &m)
-        && matches(&old, before.as_bytes()).unwrap_or(false)
-        && matches(&new, after.as_bytes()).unwrap_or(false)
+        && matches(&old.0, before.as_bytes()).unwrap_or(false)
+        && matches(&new.0, after.as_bytes()).unwrap_or(false)
         && directory(folder).is_ok_and(|f| {
             f.metadata()
                 .and_then(|a| dir.metadata().map(|b| same(&a, &b)))
                 .unwrap_or(false)
         });
     if !ok {
-        if ours(NAME, &n) && matches(&new, after.as_bytes()).unwrap_or(false) {
+        if ours(NAME, &n) && matches(&new.0, after.as_bytes()).unwrap_or(false) {
             swap(&dir, &name)?;
             discard(&dir, &name, &n)?;
             anyhow::bail!("conflict, previous entry restored")
@@ -200,6 +212,7 @@ mod tests {
         let held = File::open(&target)?;
         held.try_lock()?;
         assert!(replace(&base, "user changed this", "generated").is_err());
+        held.unlock()?;
         drop(held);
         replace(&base, "user changed this", "integrated")?;
         assert_eq!(text(&target)?, "integrated");

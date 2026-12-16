@@ -102,6 +102,9 @@ impl Events {
     pub fn readable(&self, fd: &impl AsRawFd) -> Result<()> {
         self.register(fd.as_raw_fd() as usize, libc::EVFILT_READ, 0)
     }
+    pub fn writable(&self, fd: &impl AsRawFd) -> Result<()> {
+        self.register(fd.as_raw_fd() as usize, libc::EVFILT_WRITE, 0)
+    }
     pub fn process(&self, pid: usize) -> Result<()> {
         self.register(pid, libc::EVFILT_PROC, libc::NOTE_EXIT)
     }

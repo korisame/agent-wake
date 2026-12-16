@@ -45,8 +45,11 @@ pub fn codex_snapshot(home: &Path, thread: &str) -> Result<Cursor> {
             |r| r.get(0),
         )
         .context("active Codex thread required")?;
+    let sessions = home.join(".codex/sessions");
+    let canonical = home.canonicalize()?.join(".codex/sessions");
     let binding = Path::new(&rollout)
-        .strip_prefix(home.join(".codex/sessions"))?
+        .strip_prefix(&sessions)
+        .or_else(|_| Path::new(&rollout).strip_prefix(&canonical))?
         .to_str()
         .context("session path is not UTF-8")?
         .to_owned();

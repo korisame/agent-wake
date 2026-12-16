@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wake deferred Codex outbox publication and idle-only delivery immediately when an occupied thread finishes or aborts a turn, handle transient pre-submission errors and full non-blocking RPC pipes safely, serialize original-thread writers across background publication and direct delivery, and harden signal wakeups, lease PID reuse checks, upgrade lock gates, long transcript reads, page draining and advisory lock cleanup.
+
 - Keep Codex background results eligible for delivery after a long active turn or a listener restart, without adding anything to the conversation queue. Preserve uncertain submissions for private review.
 
 - Add `handoff --codex-iab` to resume after a human step in the original Codex Desktop browser tab. Verify one exact starting origin, retain the tab through navigation and return directly to the originating thread when free. Preserve local-only delivery and existing browser watches.

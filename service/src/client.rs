@@ -128,6 +128,7 @@ impl Lease {
             token,
             hook,
             pid: 0,
+            birth: 0,
         };
         let mut pg = Command::new("/usr/bin/pgrep");
         match app {
@@ -142,7 +143,15 @@ impl Lease {
             .trim()
             .parse()
             .context("missing or ambiguous app process")?;
+        l.birth = recovery::birth(u32::try_from(l.pid)?)?;
         Ok(l)
+    }
+    pub fn alive(&self, ev: &Events) -> bool {
+        ev.process(self.pid).is_ok()
+            && u32::try_from(self.pid)
+                .ok()
+                .and_then(|pid| recovery::birth(pid).ok())
+                == Some(self.birth)
     }
 }
 pub struct Lease {
@@ -151,6 +160,7 @@ pub struct Lease {
     hook: Option<Hook>,
     token: String,
     pub pid: usize,
+    birth: u64,
 }
 impl Drop for Lease {
     fn drop(&mut self) {

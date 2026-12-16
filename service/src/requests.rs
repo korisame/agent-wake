@@ -264,7 +264,7 @@ pub fn inspect_with_replies(
         let mut ev = Events::new()?;
         source.subscribe(home, &cur, &mut ev)?;
         let queued_reply_slots = replies(&mut ev)?;
-        {
+        let drained = {
             let db = read_db(&App::Beeper.db(home))?;
             db.execute_batch("BEGIN")?;
             if cur.requests.is_none() {
@@ -272,6 +272,8 @@ pub fn inspect_with_replies(
             }
             let rooms = pending(&db, account, &cur.binding)?;
             let high = mark(&db, App::Beeper)?;
+            let before_pos = cur.position;
+            let before_requests = cur.requests.clone();
             if observe(
                 &db,
                 &rooms,
@@ -293,6 +295,10 @@ pub fn inspect_with_replies(
                     hidden_distinguishable: false,
                 });
             }
+            cur.position > before_pos || cur.requests != before_requests
+        };
+        if drained {
+            continue;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         let timeout = if settle {

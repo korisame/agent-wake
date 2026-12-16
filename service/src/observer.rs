@@ -43,6 +43,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
             return Ok(());
         }
         if j.phase == Phase::Dispatching {
+            bridge = None;
             deliver(&store, j)?;
             continue;
         }
@@ -117,10 +118,10 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 if lease.is_none() {
                     lease = Some(app.acquire(&store.home)?);
                 }
-                if let Err(e) = ev.process(lease.as_ref().context("missing client")?.pid) {
+                if !lease.as_ref().context("missing client")?.alive(&ev) {
                     // Once the owner exits, don't reopen an app the user closed.
                     j.fault = Some("client closed".into());
-                    return Err(e);
+                    bail!("client closed");
                 }
                 if app == App::Mail
                     && (bridge.is_some()
@@ -288,6 +289,10 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         }
         if j.emitted || before.generation != j.generation {
             badge = None;
+            if j.emitted {
+                bridge = None;
+                pinned = None;
+            }
             continue;
         }
         let mut duration = Duration::from_secs(delay as u64);

@@ -45,6 +45,9 @@ impl Worker {
             Ok(_) => anyhow::bail!("unexpected delivery data"),
         }
     }
+    pub fn join(self) {
+        let _ = self.handle.join();
+    }
 }
 
 #[cfg(test)]
