@@ -139,6 +139,32 @@ enum DashboardTests {
         require(snapshot.watches(.attention,now:now+602).count == 3,"unconfirmed delivery")
         require(snapshot.watches(.attention,now:now+6001).count == 4,"deadline")
         require(snapshot.saved == 3 && snapshot.nextChange(after:now) != nil,"history")
+        let codexMatchedData = try JSONSerialization.data(withJSONObject: [
+            "id": "11111111-034a-43a3-a492-000000000001", "generation": 1,
+            "source": "signal", "target": "codex", "phase": "matched",
+            "since": now - 1200, "changed": now - 300, "at": now - 300, "skipped": 0
+        ] as [String:Any])
+        let waitMatchedData = try JSONSerialization.data(withJSONObject: [
+            "id": "22222222-034a-43a3-a492-000000000001", "generation": 1,
+            "source": "signal", "target": "wait", "phase": "matched",
+            "since": now - 1200, "changed": now - 300, "at": now - 300, "skipped": 0
+        ] as [String:Any])
+        let closedCodexData = try JSONSerialization.data(withJSONObject: [
+            "id": "33333333-034a-43a3-a492-000000000001", "generation": 1,
+            "source": "signal", "target": "codex", "phase": "matched", "action": "finished",
+            "since": now - 1200, "changed": now - 300, "at": now - 300, "skipped": 0
+        ] as [String:Any])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let codexMatched = try decoder.decode(Watch.self, from: codexMatchedData)
+        let waitMatched = try decoder.decode(Watch.self, from: waitMatchedData)
+        let closedCodex = try decoder.decode(Watch.self, from: closedCodexData)
+        require(codexMatched.reviewAt == codexMatched.changed + 901, "codex matched review threshold")
+        require(!codexMatched.needsReview(codexMatched.changed + 900), "codex matched fresh")
+        require(codexMatched.needsReview(codexMatched.changed + 901), "codex matched unattended")
+        require(codexMatched.status(codexMatched.changed + 901).tone == .orange, "codex matched tone")
+        require(waitMatched.reviewAt == nil && !waitMatched.needsReview(now + 10000), "local wait matched has no review timeout")
+        require(closedCodex.reviewAt == nil && !closedCodex.needsReview(now + 10000), "closed codex matched has no review timeout")
         let anon = snapshot.anonymous()
         require((anon.active+anon.recent).allSatisfy { $0.name == nil && !$0.matches("feedback") },"privacy")
         require(CalendarText.format(0) == "—","no epoch display")

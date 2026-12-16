@@ -178,6 +178,9 @@ pub(super) fn serve(store: Store) -> Result<()> {
                     Some(next_publication.map_or(retries.1, |next| next.min(retries.1)));
                 continue;
             }
+            if STOP.load(Ordering::Relaxed) {
+                break;
+            }
             let id = report.id.clone();
             let s = store.clone();
             let publisher = worker::Worker::spawn(report.session.clone(), move || {

@@ -67,10 +67,19 @@ pub(crate) enum Entry<'a> {
         len: u64,
     },
 }
+fn read_no_eintr(mut op: impl FnMut() -> std::io::Result<usize>) -> std::io::Result<usize> {
+    loop {
+        match op() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
 struct Segment<'a>(&'a File, u64);
 impl Read for Segment<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.0.read_at(buf, self.1)?;
+        let n = read_no_eintr(|| self.0.read_at(buf, self.1))?;
         if n == 0 && !buf.is_empty() {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
@@ -194,6 +203,41 @@ mod tests {
         })?);
         assert_eq!(seen, 2);
         assert_eq!(cur.position, 141);
+        Ok(())
+    }
+
+    #[test]
+    fn segment_read_retries_eintr_and_decodes_long_json() -> Result<()> {
+        let mut remaining_eintr = 2;
+        let n = read_no_eintr(|| {
+            if remaining_eintr > 0 {
+                remaining_eintr -= 1;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "signal",
+                ));
+            }
+            Ok(42)
+        })?;
+        assert_eq!(n, 42);
+        assert_eq!(remaining_eintr, 0);
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("long.jsonl");
+        let mut file = File::create(&path)?;
+        let mut cur = snapshot(&path, "b".into())?;
+        let pad = "x".repeat(200);
+        writeln!(file, r#"{{"ok":true,"pad":"{pad}"}}"#)?;
+        file.flush()?;
+        let mut decoded = false;
+        assert!(!follow(&path, &mut cur, 64, |entry, _| {
+            assert!(matches!(entry, Entry::Long { .. }));
+            let val: serde_json::Value = entry.decode()?.unwrap();
+            assert_eq!(val["ok"], true);
+            decoded = true;
+            Ok(false)
+        })?);
+        assert!(decoded);
         Ok(())
     }
 }

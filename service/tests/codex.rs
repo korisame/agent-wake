@@ -1366,3 +1366,172 @@ fn background_publication_delivers_multiple_queued_reports_in_order() -> Result<
     checked(aw().args(["finish", &id2, "--generation", "1"]))?;
     Ok(())
 }
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn sigterm_during_contended_non_idle_only_lock_defers_cleanly() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    let until = (std::time::UNIX_EPOCH.elapsed()?.as_secs() + 65).to_string();
+    // Register a non-idle-only Codex watch in non-protected home so delivery
+    // runs in an in-process listener worker thread.
+    let watch_child = aw()
+        .current_dir(&home)
+        .args([
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &tid,
+            "--until",
+            &until,
+            "signal",
+            "contended-non-idle",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    wait_until(|| {
+        fs::read_dir(home.join("Library/Application Support/Agent Wake/pending"))
+            .is_ok_and(|d| d.count() == 1)
+    })?;
+    let mut service = Running(aw().arg("serve").spawn()?);
+    let watch_out = watch_child.wait_with_output()?;
+    ensure!(watch_out.status.success(), "could not register signal");
+    let info: Value = serde_json::from_slice(&watch_out.stdout)?;
+    assert!(info["reader"].is_null());
+    assert!(info.get("codex_idle_only").is_none());
+    let id = info["id"].as_str().context("missing watch id")?.to_owned();
+
+    // Hold the original-thread writer gate externally so the non-idle-only
+    // worker is contended before sending any RPC bytes.
+    let digest = hex::encode(Sha256::digest(tid.as_bytes()));
+    let lock_path = home
+        .join("Library/Application Support/Agent Wake")
+        .join(format!("codex-writer-{digest}.lock"));
+    let lock_file = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&lock_path)?;
+    lock_file.try_lock()?;
+
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    wait_until(|| {
+        checked(aw().args(["show", &id]))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|w| w["phase"] == "dispatching")
+    })?;
+    thread::sleep(Duration::from_millis(500));
+
+    let stopped = Instant::now();
+    // SAFETY: positive PID of our own unreaped child.
+    assert_eq!(
+        unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) },
+        0
+    );
+    ensure!(service.0.wait()?.success());
+    assert!(
+        stopped.elapsed() < Duration::from_secs(4),
+        "SIGTERM hung on contended non-idle-only writer gate ({:?})",
+        stopped.elapsed()
+    );
+    let deferred: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(deferred["phase"], "armed");
+    assert_eq!(deferred["emitted"], true);
+
+    // Release the lock and restart the listener: delivery now completes cleanly.
+    lock_file.unlock()?;
+    drop(lock_file);
+    let mut restarted = Running(aw().arg("serve").spawn()?);
+    reply(next(&format!("Agent Wake | {id} | 1."))?)?;
+    let done: Value =
+        serde_json::from_slice(&checked(aw().args(["await", &id, "--timeout", "15"]))?)?;
+    assert_eq!(done["state"], "resumed");
+    ensure!(restarted.0.wait()?.success());
+    model.join().unwrap()?;
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn transient_sqlite_outage_recovers_without_needs_host_or_uncertain() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    checked(aw().args(["codex-delivery", "background"]))?;
+    let (id, mut service) = arm(&home, &tid, "transient-sqlite")?;
+
+    // Briefly move state_5.sqlite aside across emission so deliver() and the
+    // first codex_background::send() attempt encounter a transient SQLite error,
+    // then restore it and verify delivery recovers cleanly to resumed.
+    let db_path = home.join(".codex/state_5.sqlite");
+    let backup = home.join(".codex/state_5.sqlite.tmp");
+    fs::rename(&db_path, &backup)?;
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    wait_until(|| {
+        checked(aw().args(["show", &id]))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|w| w["phase"] == "dispatching")
+    })?;
+    thread::sleep(Duration::from_millis(400));
+    let during_outage: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(
+        during_outage["phase"], "dispatching",
+        "transient SQLite error must retry instead of failing to {}",
+        during_outage["phase"]
+    );
+    fs::rename(&backup, &db_path)?;
+
+    respond(
+        next(&format!("Agent Wake | {id} | 1."))?,
+        "AGENT_WAKE_SILENT",
+    )?;
+    let done: Value =
+        serde_json::from_slice(&checked(aw().args(["await", &id, "--timeout", "15"]))?)?;
+    assert_eq!(done["state"], "resumed");
+    ensure!(service.0.wait()?.success());
+    model.join().unwrap()?;
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}

@@ -186,6 +186,8 @@ struct Watch: Decodable, Equatable {
         guard action == nil else { return nil }
         switch phase {
         case "queued", "resumed": return changed > 0 ? min(changed, Int64.max - 901) + 901 : nil
+        case "matched" where target == "codex":
+            return changed > 0 ? min(changed, Int64.max - 901) + 901 : nil
         case "dispatching": return min(until ?? .max, min(changed, Int64.max - 951) + 951)
         default: return live ? until : nil
         }

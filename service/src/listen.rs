@@ -117,6 +117,26 @@ fn parent_alive(parent: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CheckOutcome {
+    Interrupted,
+    Matched,
+    Timeout,
+    Continue,
+}
+
+fn check_outcome(interrupted: bool, matched: bool, expired: bool) -> CheckOutcome {
+    if interrupted {
+        CheckOutcome::Interrupted
+    } else if matched {
+        CheckOutcome::Matched
+    } else if expired {
+        CheckOutcome::Timeout
+    } else {
+        CheckOutcome::Continue
+    }
+}
+
 fn wait(home: &Path, options: Options) -> Result<bool> {
     let Options {
         timeout,
@@ -217,20 +237,19 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
                 }
             }
         };
-        if interrupted() {
-            return Ok(false);
-        }
         parent_alive(parent_pid)?;
-        if Instant::now() >= deadline {
-            break;
-        }
-        if matched {
-            if cursor.badge.is_some_and(|badge| badge.stalled) {
-                report(&source, "stalled", &cursor, false)?;
-                bail!("rotating counter unavailable, check the original page")
+        match check_outcome(interrupted(), matched, Instant::now() >= deadline) {
+            CheckOutcome::Interrupted => return Ok(false),
+            CheckOutcome::Matched => {
+                if cursor.badge.is_some_and(|badge| badge.stalled) {
+                    report(&source, "stalled", &cursor, false)?;
+                    bail!("rotating counter unavailable, check the original page")
+                }
+                report(&source, "matched", &cursor, include_path)?;
+                return Ok(true);
             }
-            report(&source, "matched", &cursor, include_path)?;
-            return Ok(true);
+            CheckOutcome::Timeout => break,
+            CheckOutcome::Continue => {}
         }
         // A full page of duplicates can advance the cursor without matching.
         // Drain subsequent pages before reporting ready or blocking on kqueue.
@@ -266,4 +285,19 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         report(&source, "timeout", &cursor, false)?;
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmed_match_beats_simultaneous_deadline() {
+        assert_eq!(check_outcome(false, true, true), CheckOutcome::Matched);
+        assert_eq!(check_outcome(false, true, false), CheckOutcome::Matched);
+        assert_eq!(check_outcome(true, true, false), CheckOutcome::Interrupted);
+        assert_eq!(check_outcome(true, true, true), CheckOutcome::Interrupted);
+        assert_eq!(check_outcome(false, false, true), CheckOutcome::Timeout);
+        assert_eq!(check_outcome(false, false, false), CheckOutcome::Continue);
+    }
 }

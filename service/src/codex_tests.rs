@@ -296,7 +296,7 @@ fn expired_turn_budget_returns_needs_host_without_opening_codex() -> Result<()> 
     let expired = Instant::now() + Duration::from_secs(5);
     assert_eq!(
         send_once(&store, &watch, expired, Delivery::Background)?,
-        Some(dispatch::Outcome::State(Phase::NeedsHost))
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
     );
     watch.codex_idle_only = true;
     {
@@ -305,7 +305,7 @@ fn expired_turn_budget_returns_needs_host_without_opening_codex() -> Result<()> 
     }
     assert_eq!(
         send_once(&store, &watch, expired, Delivery::Direct)?,
-        Some(dispatch::Outcome::State(Phase::NeedsHost))
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
     );
     assert!(
         !marker.exists(),
@@ -334,5 +334,269 @@ fn rearm_clears_stale_unfiltered_and_birth_metadata() -> Result<()> {
     assert!(watch.runtime.birth.is_none());
     assert!(!watch.runtime.bridge);
     assert!(!watch.runtime.unfiltered);
+    Ok(())
+}
+
+#[test]
+fn turn_watch_preserves_completion_and_recovers_after_same_tick_rotation() -> Result<()> {
+    use std::io::Write;
+
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let sid = Uuid::new_v4().to_string();
+    let sessions = home.join(".codex/sessions/2026/01/01");
+    fs::create_dir_all(&sessions)?;
+    let rollout = sessions.join(format!("rollout-2026-01-01T00-00-00-{sid}.jsonl"));
+    let db = rusqlite::Connection::open(home.join(".codex/state_5.sqlite"))?;
+    db.execute_batch("CREATE TABLE threads(id TEXT, rollout_path TEXT, archived INTEGER)")?;
+    db.execute(
+        "INSERT INTO threads VALUES(?1, ?2, 0)",
+        [&sid, rollout.to_str().unwrap()],
+    )?;
+    let done = || {
+        json!({
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "turn_id": Uuid::new_v4().to_string()}
+        })
+    };
+    fs::write(&rollout, format!("{}\n", done()))?;
+
+    let mut turn_watch = new_turn_watch(&home, &sid);
+    assert!(turn_watch.is_some());
+
+    // Replace the rollout file with a fresh inode before the tick so recovery
+    // re-snapshots onto the new inode while preserving the same-tick completion.
+    let replacement = sessions.join(format!("rollout-2026-01-01T00-00-00-{sid}.tmp"));
+    fs::write(&replacement, "")?;
+    fs::rename(&replacement, &rollout)?;
+
+    let mut changes = Events::new()?;
+    let mut call = 0u32;
+    let completed = observe_turn_watch_with(&home, &sid, &mut turn_watch, &mut changes, |_, _| {
+        call += 1;
+        if call == 1 {
+            Ok(true)
+        } else {
+            anyhow::bail!("rollout rotated mid-tick")
+        }
+    });
+    assert!(
+        completed,
+        "completion observed before same-tick rollout error must not be dropped"
+    );
+    assert!(
+        turn_watch.is_some(),
+        "turn_watch must re-snapshot onto replacement inode on the same tick"
+    );
+
+    let mut file = File::options().append(true).open(&rollout)?;
+    writeln!(file, "{}", done())?;
+    file.flush()?;
+    assert!(
+        changes.wait(Duration::from_secs(2))?,
+        "changes was not subscribed to replacement rollout inode"
+    );
+    let mut changes2 = Events::new()?;
+    assert!(observe_turn_watch(
+        &home,
+        &sid,
+        &mut turn_watch,
+        &mut changes2
+    ));
+    Ok(())
+}
+
+#[test]
+fn transient_sqlite_errors_retry_while_permanent_failures_need_host() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let store = Store::new(home.clone())?;
+    let bin = home.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+
+    let mut watch = job();
+    watch.cwd = home.clone();
+    watch.case = None;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    dispatch::validate_codex_prereqs(&home, &watch)?;
+
+    let future = Instant::now() + Duration::from_secs(120);
+    // Missing state_5.sqlite is a transient SQLite error: Direct (non-idle-only),
+    // Background, Local, and idle-only Direct must all return Retry instead of
+    // immediate NeedsHost.
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Direct)?,
+        Attempt::Retry
+    );
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Background)?,
+        Attempt::Retry
+    );
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Local)?,
+        Attempt::Retry
+    );
+    watch.codex_idle_only = true;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Direct)?,
+        Attempt::Retry
+    );
+
+    // A confirmed archived thread (codex_thread_active == Ok(false)) is permanent:
+    // all modes must fail immediately to NeedsHost.
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let db = rusqlite::Connection::open(codex_dir.join("state_5.sqlite"))?;
+    db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER);")?;
+    db.execute("INSERT INTO threads VALUES(?1, 1)", [&watch.session])?;
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Direct)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+    watch.codex_idle_only = false;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Direct)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Background)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+
+    // Active thread but missing cwd (permanent prereq failure) -> NeedsHost.
+    db.execute(
+        "UPDATE threads SET archived = 0 WHERE id = ?1",
+        [&watch.session],
+    )?;
+    let mut missing_cwd = watch.clone();
+    missing_cwd.cwd = home.join("missing-dir");
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&missing_cwd)?;
+    }
+    assert_eq!(
+        send_once(&store, &missing_cwd, future, Delivery::Direct)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+    assert_eq!(
+        send_once(&store, &missing_cwd, future, Delivery::Background)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+
+    // Stale watch (current_dispatch error) -> NeedsHost.
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    let mut stale = watch.clone();
+    stale.generation += 1;
+    assert_eq!(
+        send_once(&store, &stale, future, Delivery::Direct)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+    assert_eq!(
+        send_once(&store, &stale, future, Delivery::Background)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+
+    // dispatch::send for non-Codex targets maps pre-adapter validation failure
+    // cleanly to Ok(State(NeedsHost)) instead of Err (which deliver maps to Uncertain).
+    let mut agy_job = watch.clone();
+    agy_job.target = Target::Agy;
+    agy_job.cwd = home.join("missing-dir");
+    assert_eq!(
+        dispatch::send(&home, &agy_job)?,
+        dispatch::Outcome::State(Phase::NeedsHost)
+    );
+    Ok(())
+}
+
+#[test]
+fn non_idle_only_writer_gates_are_nonblocking_and_respect_expiry_and_budget() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let store = Store::new(home.clone())?;
+    let bin = home.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+
+    let mut watch = job();
+    watch.codex_idle_only = false;
+    watch.cwd = home.clone();
+    watch.case = None;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    let future = Instant::now() + Duration::from_secs(120);
+
+    // Contended writer_gate must return LockBusy immediately (never block) even
+    // when codex_idle_only == false.
+    let held_writer = writer_gate(&store, &watch)?.context("acquire writer_gate")?;
+    assert!(writer_gate(&store, &watch)?.is_none());
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Direct)?,
+        Attempt::LockBusy
+    );
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Background)?,
+        Attempt::LockBusy
+    );
+
+    // Contended writer_gate still honors expired turn budget immediately.
+    let expired_budget = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        send_once(&store, &watch, expired_budget, Delivery::Direct)?,
+        Attempt::Done(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+
+    // Contended non-idle-only codex::send honors job.until cleanly instead of
+    // blocking indefinitely on flock.
+    watch.until = Some(now() + 1);
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    let started = Instant::now();
+    assert_eq!(
+        send(&home, &watch)?,
+        dispatch::Outcome::State(Phase::Expired)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "contended send took too long to expire ({:?})",
+        started.elapsed()
+    );
+    drop(held_writer);
+
+    // Contended original_writer_gate must also return LockBusy immediately when
+    // codex_idle_only == false.
+    watch.until = None;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    let held_original =
+        original_writer_gate(&store, &watch.session)?.context("acquire original_writer_gate")?;
+    assert!(original_writer_gate(&store, &watch.session)?.is_none());
+    assert_eq!(
+        send_once(&store, &watch, future, Delivery::Direct)?,
+        Attempt::LockBusy
+    );
+    drop(held_original);
     Ok(())
 }

@@ -778,10 +778,6 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
         Outcome::State(Phase::Failed)
     } else if listener::stopping() {
         Outcome::Defer
-    } else if dispatch::validate(&s.home, &j).is_err() {
-        // A missing working directory or unavailable client was detected
-        // before any adapter ran. Preserve the exact pending event.
-        Outcome::State(Phase::NeedsHost)
     } else {
         dispatch::send(&s.home, &j).unwrap_or(Outcome::State(Phase::Uncertain))
     };

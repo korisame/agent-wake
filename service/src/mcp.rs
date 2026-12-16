@@ -284,6 +284,14 @@ fn config(client: Client, scope: &Scope, timeout: Duration) -> Result<String> {
     Ok(out.to_string())
 }
 
+fn read_interruptible(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    match input.read(buffer) {
+        Ok(n) => Ok(Some(n)),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn serve(
     store: &Store,
     scope: Scope,
@@ -310,7 +318,9 @@ pub(super) fn serve(
         let mut events = Events::new()?;
         events.readable(&input)?;
         if ready(&input)? {
-            let n = input.read(&mut buffer)?;
+            let Some(n) = read_interruptible(&mut input, &mut buffer)? else {
+                continue;
+            };
             if n == 0 {
                 return Ok(());
             }
@@ -344,5 +354,42 @@ pub(super) fn serve(
                 p.expiry.saturating_duration_since(Instant::now())
             });
         events.wait(sleep)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FlakyReader {
+        interrupts: usize,
+        payload: &'static [u8],
+    }
+    impl Read for FlakyReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.interrupts > 0 {
+                self.interrupts -= 1;
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "signal"));
+            }
+            let n = self.payload.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.payload[..n]);
+            self.payload = &self.payload[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_interruptible_retries_eintr_without_failing() -> Result<()> {
+        let mut reader = FlakyReader {
+            interrupts: 2,
+            payload: b"{\"jsonrpc\":\"2.0\"}\n",
+        };
+        let mut buf = [0u8; 64];
+        assert_eq!(read_interruptible(&mut reader, &mut buf)?, None);
+        assert_eq!(read_interruptible(&mut reader, &mut buf)?, None);
+        let n = read_interruptible(&mut reader, &mut buf)?.unwrap();
+        assert_eq!(&buf[..n], b"{\"jsonrpc\":\"2.0\"}\n");
+        assert_eq!(read_interruptible(&mut reader, &mut buf)?, Some(0));
+        Ok(())
     }
 }

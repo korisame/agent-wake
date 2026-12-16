@@ -106,12 +106,20 @@ pub(super) enum Outcome {
     Finish,
 }
 pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
-    validate(home, job)?;
     match job.target {
         Target::Codex => return codex::send(home, job),
-        Target::Hermes => return Ok(Outcome::State(hermes::send(home, job)?)),
         Target::Wait => bail!("a local wait cannot dispatch"),
-        Target::Agy => (),
+        Target::Hermes => {
+            if validate(home, job).is_err() {
+                return Ok(Outcome::State(Phase::NeedsHost));
+            }
+            return Ok(Outcome::State(hermes::send(home, job)?));
+        }
+        Target::Agy => {
+            if validate(home, job).is_err() {
+                return Ok(Outcome::State(Phase::NeedsHost));
+            }
+        }
     }
     let packet = agy::Transfer::create(home, job)?;
     let mut out = tempfile::tempfile()?;

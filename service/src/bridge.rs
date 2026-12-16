@@ -24,20 +24,35 @@ impl Peer {
             .tempdir_in("/private/tmp")?;
         let socket = dir.path().join("reader");
         let listener = UnixListener::bind(&socket)?;
-        let ev = Events::new()?;
-        ev.readable(&listener)?;
         let status = Command::new(deadline::path()?)
             .args(["-k", "2", "12", "/usr/bin/open", "-g", "-j", "-n"])
             .arg(bundle)
             .arg("--args")
             .arg(&socket)
             .output()?;
-        ensure!(
-            status.status.success() && ev.wait(Duration::from_secs(14))?,
-            "no reader response"
-        );
+        ensure!(status.status.success(), "no reader response");
         listener.set_nonblocking(true)?;
-        let (mut stream, _) = listener.accept().context("Mail Reader connection")?;
+        let accept_deadline = Instant::now() + Duration::from_secs(14);
+        let (mut stream, _) = loop {
+            let ev = Events::new()?;
+            ev.readable(&listener)?;
+            match listener.accept() {
+                Ok(conn) => break conn,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    let remaining = accept_deadline.saturating_duration_since(Instant::now());
+                    ensure!(
+                        !remaining.is_zero() && ev.wait(remaining)?,
+                        "no reader response"
+                    );
+                }
+                Err(e) => return Err(e).context("Mail Reader connection"),
+            }
+        };
         // Darwin inherits O_NONBLOCK from the listening descriptor. Restore
         // bounded blocking I/O before reading even the first frame.
         stream.set_nonblocking(false)?;
