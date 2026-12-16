@@ -17,6 +17,8 @@ pub(super) fn serve(store: Store) -> Result<()> {
     let mut candidates = artifact::Candidates::default();
     let mut leases: HashMap<App, Lease> = HashMap::new();
     let mut workers: HashMap<(String, u32), worker::Worker> = HashMap::new();
+    let mut publishers: HashMap<String, worker::Worker> = HashMap::new();
+    let mut publication_retries = HashMap::<String, (u32, Instant)>::new();
     {
         let _guard = store.lock("state.lock")?;
         store.repair()?;
@@ -25,6 +27,7 @@ pub(super) fn serve(store: Store) -> Result<()> {
     while !STOP.load(Ordering::Relaxed) {
         let mut ev = Events::new()?;
         ev.watch(&store.folder(true))?;
+        ev.watch(&codex::outbox(&store))?;
         let mut finished = Vec::new();
         for (key, worker) in &workers {
             if !worker.running(&ev)? {
@@ -33,6 +36,52 @@ pub(super) fn serve(store: Store) -> Result<()> {
         }
         for key in finished {
             workers.remove(&key);
+        }
+        let mut finished = Vec::new();
+        for (id, worker) in &publishers {
+            if !worker.running(&ev)? {
+                finished.push(id.clone());
+            }
+        }
+        for id in finished {
+            publishers.remove(&id);
+        }
+        let queued = codex::queued_reports(&store)?;
+        publication_retries.retain(|id, _| queued.iter().any(|report| &report.id == id));
+        let mut started_publisher = false;
+        let mut next_publication = None::<Instant>;
+        let mut seen = HashSet::new();
+        for report in queued {
+            if publishers.len() >= 4 {
+                break;
+            }
+            if !seen.insert(report.session.clone())
+                || publishers
+                    .values()
+                    .any(|worker| worker.session == report.session)
+            {
+                continue;
+            }
+            let retries = publication_retries
+                .entry(report.id.clone())
+                .or_insert((0, Instant::now()));
+            let now = Instant::now();
+            if retries.1 > now {
+                next_publication =
+                    Some(next_publication.map_or(retries.1, |next| next.min(retries.1)));
+                continue;
+            }
+            retries.1 = now + Duration::from_secs((1 << retries.0).min(60));
+            retries.0 = (retries.0 + 1).min(6);
+            let id = report.id.clone();
+            let s = store.clone();
+            let publisher = worker::Worker::spawn(report.session.clone(), move || {
+                if codex::deliver_report(&s, &report).is_err() {
+                    notify_issue();
+                }
+            })?;
+            publishers.insert(id, publisher);
+            started_publisher = true;
         }
         let jobs = {
             let _guard = store.lock("state.lock")?;
@@ -55,11 +104,15 @@ pub(super) fn serve(store: Store) -> Result<()> {
             .filter_map(|j| j.source.app())
             .collect();
         leases.retain(|a, _| required.contains(a));
-        if jobs.is_empty() && workers.is_empty() {
+        if jobs.is_empty()
+            && workers.is_empty()
+            && publishers.is_empty()
+            && next_publication.is_none()
+        {
             break;
         }
         let has_beeper = required.contains(&App::Beeper);
-        let mut wait = 86400 * 30;
+        let mut wait = if started_publisher { 0 } else { 86400 * 30 };
         let mut down = HashMap::new();
         let mut busy: HashSet<_> = workers
             .values()
@@ -268,6 +321,9 @@ pub(super) fn serve(store: Store) -> Result<()> {
         store.commit_matches(&matches)?;
         if !STOP.load(Ordering::Relaxed) {
             let mut duration = Duration::from_secs(wait.max(0) as u64);
+            if let Some(next) = next_publication {
+                duration = duration.min(next.saturating_duration_since(Instant::now()));
+            }
             // WAL writes can wake kqueue before the SQLite writer has committed.
             // One trailing read per burst closes the usual visibility race.
             if let Some(deadline) = settle.take()

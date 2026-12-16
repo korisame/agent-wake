@@ -108,6 +108,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     });
     let codex_delivery = codex::delivery(store, None).ok();
     let reports = codex::pending_reports(store)?.len();
+    let deferred = codex::queued_reports(store)?.len();
     let service_ready = registered
         && launch_ok
         && codex_delivery.is_some()
@@ -135,7 +136,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         "lifecycle":{"beeper":hooks[0], "mail":hooks[1]},
         "attention":attention, "unhandled":unattended, "quarantined":quarantine,
         "codex":dispatch::codex_path(&store.home).is_ok(),
-        "codex_delivery":codex_delivery,"codex_results":reports,
+        "codex_delivery":codex_delivery,"codex_results":reports,"codex_deferred_results":deferred,
         "codex_skill":codex::skill_path(&store.home).is_ok(),
         "hermes":hermes::path(&store.home).is_ok(),
         "agy":store.home.join(".local/bin/agy").is_file()

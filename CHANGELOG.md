@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Codex background results eligible for delivery after a long active turn or a listener restart, without adding anything to the conversation queue. Preserve uncertain submissions for private review.
+
 - Add `handoff --codex-iab` to resume after a human step in the original Codex Desktop browser tab. Verify one exact starting origin, retain the tab through navigation and return directly to the originating thread when free. Preserve local-only delivery and existing browser watches.
 
 - Let Codex handle automatic events in a temporary fork while the original conversation stays writable. Prefer an existing matching waiter, including in persistent mode. Choose a final reply when the chat is free or a private local result with no writer on the original. Neither option queues a skill.

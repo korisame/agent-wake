@@ -52,7 +52,7 @@ impl Store {
         state_dir(&home.join("Library/Application Support"), false)?;
         let root = home.join("Library/Application Support/Agent Wake");
         state_dir(&root, true)?;
-        for folder in ["pending", "results", "quarantine"] {
+        for folder in ["pending", "results", "quarantine", "codex-outbox"] {
             state_dir(&root.join(folder), true)?;
         }
         Ok(Self { home, root })

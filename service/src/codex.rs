@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 
 #[path = "codex_background.rs"]
 mod background;
-pub(super) use background::{Delivery, delivery, pending_reports, read_reports};
+pub(super) use background::{
+    Delivery, deliver_report, delivery, outbox, pending_reports, queued_reports, read_reports,
+};
 
 #[path = "codex_foreground.rs"]
 mod foreground;
@@ -216,8 +218,14 @@ fn prepare(store: &Store, job: &Job) -> Result<(Rpc, Route)> {
 }
 
 fn resume(rpc: &mut Rpc, job: &Job) -> Result<Route> {
-    rpc.write(&json!({"method":"thread/resume","id":2,"params":{"threadId":job.session,"excludeTurns":true}}))?;
-    route(&rpc.response(2)?, &job.session)
+    resume_session(rpc, &job.session)
+}
+
+fn resume_session(rpc: &mut Rpc, session: &str) -> Result<Route> {
+    rpc.write(
+        &json!({"method":"thread/resume","id":2,"params":{"threadId":session,"excludeTurns":true}}),
+    )?;
+    route(&rpc.response(2)?, session)
 }
 // An ephemeral fork has a different browser context. This opt-in handoff
 // needs the original idle thread. Never override local-only delivery.

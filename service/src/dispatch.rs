@@ -53,13 +53,7 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
         Target::Hermes => hermes::validate(home, job)?,
         Target::Codex => {
             let _ = codex_path(home)?;
-            let c = sources::read_db(&home.join(".codex/state_5.sqlite"))?;
-            let active: bool = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND archived=0)",
-                [&job.session],
-                |r| r.get(0),
-            )?;
-            ensure!(active, "unknown or archived Codex thread");
+            validate_codex_thread(home, &job.session)?;
         }
         Target::Agy => {
             ensure!(
@@ -72,6 +66,17 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+pub(super) fn validate_codex_thread(home: &Path, session: &str) -> Result<()> {
+    let c = sources::read_db(&home.join(".codex/state_5.sqlite"))?;
+    let active: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND archived=0)",
+        [session],
+        |r| r.get(0),
+    )?;
+    ensure!(active, "unknown or archived Codex thread");
     Ok(())
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

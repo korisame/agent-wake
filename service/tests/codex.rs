@@ -947,7 +947,22 @@ fn final_result(queued: bool) -> Result<()> {
     let mut handler = Some(handler);
     if !queued {
         respond(handler.take().unwrap(), "VERIFIED_RESULT")?;
-        assert!(receive.recv_timeout(Duration::from_millis(300)).is_err());
+        wait_until(|| {
+            checked(aw().args(["show", &id]))
+                .ok()
+                .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+                .is_some_and(|watch| watch["phase"] == "resumed")
+        })?;
+        let outbox = home.join("Library/Application Support/Agent Wake/codex-outbox");
+        assert_eq!(fs::read_dir(&outbox)?.count(), 1);
+        assert!(receive.recv_timeout(Duration::from_secs(1)).is_err());
+        // Simulate a listener crash after the worker exits, while the
+        // desktop still holds the original conversation open.
+        service.0.kill()?;
+        assert!(!service.0.wait()?.success());
+        service = Running(aw().arg("serve").spawn()?);
+        assert_eq!(fs::read_dir(&outbox)?.count(), 1);
+        assert!(receive.recv_timeout(Duration::from_secs(1)).is_err());
     }
     desktop.empty(&tid)?;
     reply(human)?;
@@ -999,6 +1014,10 @@ fn final_result(queued: bool) -> Result<()> {
     assert!(
         !fs::read_dir(home.join("Library/Application Support/Agent Wake"))?
             .any(|r| r.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("codex-result-")))
+    );
+    assert_eq!(
+        fs::read_dir(home.join("Library/Application Support/Agent Wake/codex-outbox"))?.count(),
+        0
     );
     checked(aw().args(["finish", &id, "--generation", "1"]))?;
     Ok(())

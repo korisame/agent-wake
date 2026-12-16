@@ -237,6 +237,7 @@ update_manifest() {
   if [ -e "$helper" ]; then set -- "$@" "$helper"; fi
   shasum -a 256 "$@" > "$state/install.sha256"
 }
+plutil -remove QueueDirectories.1 "$plist"
 plutil -replace ProcessType -string Background "$plist"
 plutil -replace ThrottleInterval -integer 7 "$plist"
 update_manifest
@@ -252,6 +253,7 @@ cmp "$realbin" "$HOME/.local/bin/agent-wake"
 shasum -c "$state/install.sha256"
 install_service upgrade-live
 test "$(plutil -extract ProcessType raw "$plist")" = Standard
+test "$(plutil -extract QueueDirectories.1 raw "$plist")" = "$state/codex-outbox"
 install_service upgrade-live > "$scratch/repeat.log"
 grep -q 'Already installed' "$scratch/repeat.log"
 for kv in 'generation 7' 'cursor.position 8' 'emitted true' 'phase armed' 'runtime.restored 2'; do
@@ -266,6 +268,9 @@ rm "$state/pending/$id"
 touch "$state/pending/job"
 must_fail uninstall
 rm "$state/pending/job"
+touch "$state/codex-outbox/report"
+must_fail uninstall
+rm "$state/codex-outbox/report"
 echo '# changed' >> "$HOME/Library/LaunchAgents/local.agent-wake.listener.plist"
 must_fail uninstall
 sed -i '' '$d' "$HOME/Library/LaunchAgents/local.agent-wake.listener.plist"
