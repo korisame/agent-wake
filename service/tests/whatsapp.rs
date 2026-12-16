@@ -248,3 +248,52 @@ fn listen_ready_drains_over_128_unmatched_rows_before_blocking() -> Result<()> {
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
     Ok(())
 }
+
+#[test]
+fn listen_returns_matched_when_commit_finishes_past_deadline() -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let db = seed(h, false)?;
+    // Use DELETE journal mode so BEGIN EXCLUSIVE blocks readers in busy_timeout
+    // while creating the rollback journal wakes listen's kqueue immediately.
+    db.execute_batch("PRAGMA journal_mode=DELETE;")?;
+    let mut child = command(
+        h,
+        &[
+            "listen",
+            "--ready",
+            "--timeout",
+            "1",
+            "whatsapp",
+            "--phone",
+            PHONE,
+        ],
+    )
+    .stdout(Stdio::piped())
+    .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let ready: serde_json::Value = serde_json::from_str(&lines.next().unwrap()?)?;
+    assert_eq!(ready["state"], "listening");
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(150));
+    db.execute_batch(
+        "BEGIN EXCLUSIVE; INSERT INTO ZWAMESSAGE(ZSTANZAID,ZISFROMME) VALUES('deadline-tie',0);",
+    )?;
+    // Hold the exclusive lock strictly past the 1-second listen deadline so
+    // source.check() completes after Instant::now() >= deadline with matched == true.
+    let hold_until = started + Duration::from_millis(1150);
+    if let Some(left) = hold_until.checked_duration_since(Instant::now()) {
+        std::thread::sleep(left);
+    }
+    db.execute_batch("COMMIT;")?;
+    let matched: serde_json::Value = serde_json::from_str(&lines.next().unwrap()?)?;
+    assert_eq!(matched["state"], "matched");
+    assert_eq!(matched["matches"], 1);
+    assert!(child.wait()?.success());
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    Ok(())
+}

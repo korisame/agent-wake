@@ -30,8 +30,11 @@ pub(super) struct Rpc {
 
 impl Rpc {
     pub fn open(home: &Path, cwd: &Path) -> Result<Self> {
+        Self::open_program(&dispatch::codex_path(home)?, home, cwd)
+    }
+    pub(crate) fn open_program(program: &Path, home: &Path, cwd: &Path) -> Result<Self> {
         let config = home.join(".codex");
-        let mut child = Command::new(dispatch::codex_path(home)?)
+        let mut child = Command::new(program)
             .current_dir(cwd)
             .env("CODEX_HOME", &config)
             .env_remove("CODEX_THREAD_ID")
@@ -173,9 +176,16 @@ impl Drop for Rpc {
             if remaining.is_zero() {
                 break;
             }
-            if let Ok(e) = Events::new()
-                && e.process(self.child.id() as usize).is_ok()
-            {
+            let registered = Events::new().and_then(|e| {
+                e.process(self.child.id() as usize)?;
+                Ok(e)
+            });
+            // Subscribe before re-checking try_wait so a child exiting in the
+            // gap cannot stall Drop for the full 3-second grace period.
+            if self.child.try_wait().is_ok_and(|s| s.is_some()) {
+                return;
+            }
+            if let Ok(e) = registered {
                 // Events::wait returns Ok(true) on EINTR (e.g. SIGTERM). Keep
                 // waiting until the child exits or the 3s grace deadline elapses.
                 match e.wait(remaining) {
@@ -353,80 +363,74 @@ mod tests {
     fn drop_waits_for_graceful_exit_despite_eintr() -> Result<()> {
         use std::sync::mpsc;
 
-        extern "C" fn noop(_: i32) {}
-
         let tmp = tempfile::tempdir()?;
         let marker = tmp.path().join("clean-exit");
         let marker_arg = marker.clone();
 
-        // Install a non-restarting SIGUSR1 handler so pthread_kill interrupts
-        // kevent() with EINTR on the target thread only.
-        let mut prev = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-        let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
-        action.sa_sigaction = noop as *const () as usize;
-        action.sa_flags = 0;
-        // SAFETY: valid signal and valid sigaction structs.
-        assert_eq!(
-            unsafe { libc::sigaction(libc::SIGUSR1, &action, prev.as_mut_ptr()) },
-            0
-        );
-        struct Restore(libc::sigaction);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                // SAFETY: restoring previous SIGUSR1 disposition.
-                unsafe {
-                    libc::sigaction(libc::SIGUSR1, &self.0, std::ptr::null_mut());
-                }
+        crate::with_sigusr1_noop(|| -> Result<()> {
+            let (tid_tx, tid_rx) = mpsc::channel::<usize>();
+            let (dropping_tx, dropping_rx) = mpsc::channel::<()>();
+            let handle = std::thread::spawn(move || -> Result<()> {
+                // SAFETY: pthread_self has no preconditions.
+                let tid = unsafe { libc::pthread_self() } as usize;
+                tid_tx.send(tid)?;
+                let mut child = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "cat >/dev/null; sleep 0.35; touch \"$1\"; exit 0",
+                        "graceful",
+                    ])
+                    .arg(&marker_arg)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()?;
+                let input = child.stdin.take().context("missing stdin")?;
+                let output = child.stdout.take().context("missing stdout")?;
+                nonblocking(&input)?;
+                nonblocking(&output)?;
+                let rpc = Rpc {
+                    child,
+                    input: Some(input),
+                    output: BufReader::new(output),
+                    end: Instant::now() + Duration::from_secs(5),
+                    left: TOTAL,
+                };
+                dropping_tx.send(())?;
+                drop(rpc);
+                Ok(())
+            });
+
+            let tid = tid_rx.recv_timeout(Duration::from_secs(3))? as libc::pthread_t;
+            dropping_rx.recv_timeout(Duration::from_secs(3))?;
+            std::thread::sleep(Duration::from_millis(50));
+            for _ in 0..3 {
+                // SAFETY: thread is still alive inside Rpc::drop or exiting; ESRCH
+                // is ignored if it already exited.
+                let _ = unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
+                std::thread::sleep(Duration::from_millis(30));
             }
-        }
-        let _restore = Restore(unsafe { prev.assume_init() });
-
-        let (tid_tx, tid_rx) = mpsc::channel::<usize>();
-        let (dropping_tx, dropping_rx) = mpsc::channel::<()>();
-        let handle = std::thread::spawn(move || -> Result<()> {
-            // SAFETY: pthread_self has no preconditions.
-            let tid = unsafe { libc::pthread_self() } as usize;
-            tid_tx.send(tid)?;
-            let mut child = Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    "cat >/dev/null; sleep 0.35; touch \"$1\"; exit 0",
-                    "graceful",
-                ])
-                .arg(&marker_arg)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let input = child.stdin.take().context("missing stdin")?;
-            let output = child.stdout.take().context("missing stdout")?;
-            nonblocking(&input)?;
-            nonblocking(&output)?;
-            let rpc = Rpc {
-                child,
-                input: Some(input),
-                output: BufReader::new(output),
-                end: Instant::now() + Duration::from_secs(5),
-                left: TOTAL,
-            };
-            dropping_tx.send(())?;
-            drop(rpc);
+            handle.join().unwrap()?;
             Ok(())
-        });
-
-        let tid = tid_rx.recv_timeout(Duration::from_secs(3))? as libc::pthread_t;
-        dropping_rx.recv_timeout(Duration::from_secs(3))?;
-        std::thread::sleep(Duration::from_millis(50));
-        for _ in 0..3 {
-            // SAFETY: thread is still alive inside Rpc::drop or exiting; ESRCH
-            // is ignored if it already exited.
-            let _ = unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        handle.join().unwrap()?;
+        })?;
         assert!(
             marker.exists(),
             "Rpc::drop SIGKILLed child prematurely on EINTR instead of waiting up to 3s"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn drop_reaps_immediately_exiting_child_without_waiting_grace_period() -> Result<()> {
+        for _ in 0..8 {
+            let peer = echo()?;
+            let started = Instant::now();
+            drop(peer);
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "Rpc::drop stalled on fast-exiting child ({:?})",
+                started.elapsed()
+            );
+        }
         Ok(())
     }
 }

@@ -179,20 +179,27 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
     }
     let ttl = Duration::from_secs(timeout);
     let deadline = Instant::now() + ttl;
+    // Give foreground AX reader threads a small margin past our own deadline so
+    // a deadline-boundary check after a wakeup sees a clean timeout instead of
+    // a racing EOF. This process exits immediately once wait() returns.
+    let reader_ttl = ttl + Duration::from_secs(1);
     let mut pinned = if let Source::Handoff(rule) = &source {
-        Some(return_ui::Reader::start(rule, &cursor, ttl)?)
+        Some(return_ui::Reader::start(rule, &cursor, reader_ttl)?)
     } else {
         None
     };
     let mut badge = if source.counter_pid().is_some() {
-        Some(return_ui::badge::Reader::start(&source, &cursor, ttl)?)
+        Some(return_ui::badge::Reader::start(
+            &source, &cursor, reader_ttl,
+        )?)
     } else {
         None
     };
     let mut candidates = artifact::Candidates::default();
     let mut settle = false;
     let sqlite = source.sqlite();
-    while Instant::now() < deadline {
+    let mut check_pending = true;
+    while check_pending || Instant::now() < deadline {
         let mut ev = Events::new()?;
         for n in INTERRUPTS {
             ev.cancellation(n)?
@@ -258,6 +265,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
                 || cursor.awaiting_labels.len() < prev_labels
                 || cursor.requests != prev_requests)
         {
+            check_pending = true;
             continue;
         }
         if ready {
@@ -273,12 +281,14 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         if sqlite && settle {
             limit = limit.min(Duration::from_millis(100));
         }
-        settle = ev.wait(candidates.timeout(limit))?;
+        let wait_limit = candidates.timeout(limit);
+        settle = ev.wait(wait_limit)?;
         if settle && sqlite {
             std::thread::sleep(
                 Duration::from_millis(12).min(deadline.saturating_duration_since(Instant::now())),
             );
         }
+        check_pending = settle || wait_limit < limit;
     }
     parent_alive(parent_pid)?;
     if !interrupted() {

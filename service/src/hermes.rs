@@ -44,21 +44,36 @@ fn confirmed(v: &Value, id: &str, provider: &str, model: &str, cost: &str) -> bo
 }
 pub fn send(home: &Path, job: &Job) -> Result<Phase> {
     let message = trigger(job.cursor.ending);
-    let binding::Route {
+    let Ok(binding::Route {
         db,
         model,
         provider,
         cost,
         pin,
-    } = session(home, job)?;
-    let start: i64 = db.query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0))?;
+    }) = session(home, job)
+    else {
+        return Ok(Phase::NeedsHost);
+    };
+    let Ok(start): std::result::Result<i64, _> =
+        db.query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0))
+    else {
+        return Ok(Phase::NeedsHost);
+    };
     drop(db);
-    let temp = tempfile::Builder::new()
+    let Ok(temp) = tempfile::Builder::new()
         .prefix("agent-wake-hermes-")
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+        .tempdir()
+    else {
+        return Ok(Phase::NeedsHost);
+    };
     let receipt = temp.path().join("usage.json");
-    let status = Command::new(deadline::path()?)
+    let (Ok(watchdog), Ok(hermes_home), Ok(hermes_cli)) =
+        (deadline::path(), pin.directory(home), path(home))
+    else {
+        return Ok(Phase::NeedsHost);
+    };
+    let Ok(mut child) = Command::new(watchdog)
         .current_dir(&job.cwd)
         .env_clear()
         .envs(
@@ -69,9 +84,9 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
             .filter_map(|&key| std::env::var_os(key).map(|v| (key, v))),
         )
         .env("HOME", home)
-        .env("HERMES_HOME", pin.directory(home)?)
+        .env("HERMES_HOME", hermes_home)
         .args(["-k", "10", "900"])
-        .arg(path(home)?)
+        .arg(hermes_cli)
         .args([
             "--profile",
             pin.profile(),
@@ -93,7 +108,11 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?;
+        .spawn()
+    else {
+        return Ok(Phase::NeedsHost);
+    };
+    let status = child.wait()?;
     if !status.success() {
         return Ok(Phase::Uncertain);
     }

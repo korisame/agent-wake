@@ -1535,3 +1535,78 @@ fn transient_sqlite_outage_recovers_without_needs_host_or_uncertain() -> Result<
     checked(aw().args(["finish", &id, "--generation", "1"]))?;
     Ok(())
 }
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn sigterm_during_background_outbox_publication_preserves_outbox() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..4 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    checked(aw().args(["codex-delivery", "background"]))?;
+    let (id, mut service) = arm_with(&home, &tid, "sigterm-outbox", &["--codex-idle-only"])?;
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let turn = desktop.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    let handler = next(&format!("Agent Wake | {id} | 1."))?;
+    respond(handler, "OUTBOX_SURVIVES_SIGTERM")?;
+    let outbox = home.join("Library/Application Support/Agent Wake/codex-outbox");
+    wait_until(|| fs::read_dir(&outbox).is_ok_and(|d| d.count() == 1))?;
+
+    // Send real SIGTERM while the outbox publisher is retrying against the
+    // occupied desktop thread: service must exit cleanly and keep the report
+    // in codex-outbox rather than promoting it to codex-result-*.
+    let stopped = Instant::now();
+    // SAFETY: positive PID of our own unreaped child.
+    assert_eq!(
+        unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) },
+        0
+    );
+    ensure!(service.0.wait()?.success());
+    assert!(
+        stopped.elapsed() < Duration::from_secs(5),
+        "SIGTERM hung during outbox publication ({:?})",
+        stopped.elapsed()
+    );
+    assert_eq!(fs::read_dir(&outbox)?.count(), 1);
+    assert!(
+        !fs::read_dir(home.join("Library/Application Support/Agent Wake"))?
+            .any(|r| r.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("codex-result-")))
+    );
+
+    // Finish the human turn, release desktop, and restart the listener:
+    // the preserved outbox report now delivers cleanly.
+    reply(human)?;
+    desktop.completed(&turn)?;
+    drop(desktop);
+    let mut restarted = Running(aw().arg("serve").spawn()?);
+    respond(next("OUTBOX_SURVIVES_SIGTERM")?, "OUTBOX_SURVIVES_SIGTERM")?;
+    ensure!(restarted.0.wait()?.success());
+    model.join().unwrap()?;
+    assert_eq!(fs::read_dir(&outbox)?.count(), 0);
+    assert!(
+        !fs::read_dir(home.join("Library/Application Support/Agent Wake"))?
+            .any(|r| r.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("codex-result-")))
+    );
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}

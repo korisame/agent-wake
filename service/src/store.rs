@@ -1,5 +1,41 @@
 //! Private state, durable commits, generation checks and reader activation.
 use super::*;
+pub(super) fn lock_exclusive(file: &File) -> std::io::Result<()> {
+    loop {
+        match file.lock() {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub(super) fn try_lock_exclusive(file: &File) -> std::io::Result<bool> {
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+                continue;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+pub(super) fn try_lock_shared(file: &File) -> std::io::Result<bool> {
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+                continue;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 /// A concurrent fork can briefly retain a duplicate descriptor until exec.
 /// Release the advisory lock at the end of our own critical section.
 #[derive(Debug)]
@@ -81,18 +117,18 @@ impl Store {
     }
     pub(super) fn try_lock(&self, name: &str) -> Result<Option<Guard>> {
         let file = self.lock_file(name)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Guard(file))),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(e) => Err(e.into()),
+        if try_lock_exclusive(&file)? {
+            Ok(Some(Guard(file)))
+        } else {
+            Ok(None)
         }
     }
     pub(super) fn lock(&self, name: &str) -> Result<Guard> {
         let f = self.lock_file(name)?;
         if name == "service.lock" {
-            f.try_lock()?
+            ensure!(try_lock_exclusive(&f)?, "service already running");
         } else {
-            f.lock()?
+            lock_exclusive(&f)?;
         }
         Ok(Guard(f))
     }
@@ -297,7 +333,7 @@ impl Store {
             if meta.is_file()
                 && meta.uid() == unsafe { libc::geteuid() }
                 && meta.nlink() == 1
-                && file.try_lock().is_ok()
+                && try_lock_exclusive(&file).is_ok_and(|locked| locked)
             {
                 let _ = fs::remove_file(&path);
                 let _ = file.unlock();

@@ -47,7 +47,10 @@ fn bind(store: &Store, job: &Job, child: &str) -> Result<tempfile::NamedTempFile
         .prefix(&format!("codex-run-{child}"))
         .rand_bytes(0)
         .tempfile_in(&store.root)?;
-    file.as_file().try_lock()?;
+    ensure!(
+        store::try_lock_exclusive(file.as_file())?,
+        "background thread binding busy"
+    );
     let binding = Binding {
         watch: job.id.clone(),
         generation: job.generation,
@@ -132,26 +135,63 @@ pub(super) fn send(
     end: Instant,
     mode: Delivery,
 ) -> Result<Option<Outcome>> {
+    send_with(
+        store,
+        job,
+        end,
+        mode,
+        || Rpc::open(&store.home, &job.cwd),
+        listener::stopping,
+    )
+}
+
+fn send_with(
+    store: &Store,
+    job: &Job,
+    end: Instant,
+    mode: Delivery,
+    open: impl FnOnce() -> Result<Rpc>,
+    mut stopping: impl FnMut() -> bool,
+) -> Result<Option<Outcome>> {
     if !has_turn_budget(end) {
         return Ok(Some(State(Phase::NeedsHost)));
     }
-    if listener::stopping() {
+    if stopping() {
         return Ok(Some(Outcome::Defer));
     }
     match validate_codex_delivery(store, job) {
         Prepared::Ready(()) => {}
         Prepared::Retry => return Ok(None),
+        Prepared::Defer => return Ok(Some(Outcome::Defer)),
         Prepared::NeedsHost => return Ok(Some(State(Phase::NeedsHost))),
     }
-    let Ok(mut rpc) = Rpc::open(&store.home, &job.cwd) else {
-        return Ok(Some(State(Phase::NeedsHost)));
+    if stopping() {
+        return Ok(Some(Outcome::Defer));
+    }
+    let Ok(mut rpc) = open() else {
+        return Ok(Some(if stopping() {
+            Outcome::Defer
+        } else {
+            State(Phase::NeedsHost)
+        }));
     };
+    if stopping() {
+        return Ok(Some(Outcome::Defer));
+    }
     let Ok(child) = fork(&mut rpc, job) else {
-        return Ok(Some(State(Phase::NeedsHost)));
+        return Ok(Some(if stopping() {
+            Outcome::Defer
+        } else {
+            State(Phase::NeedsHost)
+        }));
     };
+    if stopping() {
+        return Ok(Some(Outcome::Defer));
+    }
     match validate_codex_delivery(store, job) {
         Prepared::Ready(()) => {}
         Prepared::Retry => return Ok(None),
+        Prepared::Defer => return Ok(Some(Outcome::Defer)),
         Prepared::NeedsHost => return Ok(Some(State(Phase::NeedsHost))),
     }
     if foreground::deliver(store, job)? {
@@ -160,7 +200,7 @@ pub(super) fn send(
     if job.until.is_some_and(|until| until <= now()) {
         return Ok(Some(State(Phase::Expired)));
     }
-    if listener::stopping() {
+    if stopping() {
         return Ok(Some(Outcome::Defer));
     }
     if !has_turn_budget(end) {
@@ -204,15 +244,11 @@ pub(crate) fn pending_reports(store: &Store) -> Result<Vec<(String, PathBuf)>> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         };
-        match file.try_lock_shared() {
-            Ok(()) => {
-                let _ = file.unlock();
-                if entry.path().try_exists()? {
-                    pending.push((id.to_owned(), entry.path()));
-                }
+        if store::try_lock_shared(&file)? {
+            let _ = file.unlock();
+            if entry.path().try_exists()? {
+                pending.push((id.to_owned(), entry.path()));
             }
-            Err(std::fs::TryLockError::WouldBlock) => (),
-            Err(e) => return Err(e.into()),
         }
     }
     Ok(pending)
@@ -357,13 +393,11 @@ pub(crate) fn publishing(store: &Store) -> Result<bool> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         };
-        match file.try_lock_shared() {
-            Ok(()) => {
-                let _ = file.unlock();
-                Ok(false)
-            }
-            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-            Err(e) => Err(e.into()),
+        if store::try_lock_shared(&file)? {
+            let _ = file.unlock();
+            Ok(false)
+        } else {
+            Ok(true)
         }
     };
     for entry in fs::read_dir(outbox(store))? {
@@ -432,10 +466,8 @@ pub(crate) fn deliver_report(store: &Store, queued: &QueuedReport) -> Result<()>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
-        Err(e) => return Err(e.into()),
+    if !store::try_lock_exclusive(&file)? {
+        return Ok(());
     }
     let file = store::Guard::new(file);
     let report: Report = Store::read_json(&path)?;
@@ -458,7 +490,14 @@ pub(crate) fn deliver_report(store: &Store, queued: &QueuedReport) -> Result<()>
 }
 
 fn post(store: &Store, queued: &QueuedReport, report: &Report, left: Duration) -> Result<Post> {
-    post_with(store, queued, report, left, listener::stopping)
+    post_with(
+        store,
+        queued,
+        report,
+        left,
+        || Rpc::open(&store.home, &store.root),
+        listener::stopping,
+    )
 }
 
 fn post_with(
@@ -466,6 +505,7 @@ fn post_with(
     queued: &QueuedReport,
     report: &Report,
     left: Duration,
+    open: impl FnOnce() -> Result<Rpc>,
     mut stopping: impl FnMut() -> bool,
 ) -> Result<Post> {
     if stopping() {
@@ -499,18 +539,30 @@ fn post_with(
     if stopping() {
         return Ok(Post::Retry);
     }
-    let Ok(mut rpc) = Rpc::open(&store.home, &store.root) else {
+    let Ok(mut rpc) = open() else {
         return Ok(Post::Retry);
     };
+    if stopping() {
+        return Ok(Post::Retry);
+    }
     rpc.allow_turn(deadline.min(Instant::now() + Duration::from_secs(30)));
     // Leave the report in the durable outbox while the thread is occupied,
     // has queued user input, or encounters a transient pre-submission error.
     // Re-check the queue after acquiring the writer to close any race with a
     // draft added between the initial check and thread/resume.
-    if !matches!(queue_empty(&mut rpc, 4, &report.session), Ok(true))
-        || !matches!(resume_session(&mut rpc, &report.session), Ok(Route::Tool))
-        || !matches!(queue_empty(&mut rpc, 5, &report.session), Ok(true))
-    {
+    if !matches!(queue_empty(&mut rpc, 4, &report.session), Ok(true)) {
+        return Ok(Post::Retry);
+    }
+    if stopping() {
+        return Ok(Post::Retry);
+    }
+    if !matches!(resume_session(&mut rpc, &report.session), Ok(Route::Tool)) {
+        return Ok(Post::Retry);
+    }
+    if stopping() {
+        return Ok(Post::Retry);
+    }
+    if !matches!(queue_empty(&mut rpc, 5, &report.session), Ok(true)) {
         return Ok(Post::Retry);
     }
     if Instant::now() >= deadline {
@@ -720,7 +772,14 @@ mod tests {
         // initial stopping check.
         db.execute("INSERT INTO threads VALUES(?1, 1)", [&watch.session])?;
         assert_eq!(
-            post_with(&store, &queued, &report, Duration::from_secs(60), || true)?,
+            post_with(
+                &store,
+                &queued,
+                &report,
+                Duration::from_secs(60),
+                || anyhow::bail!("open should not be called"),
+                || true,
+            )?,
             Post::Retry
         );
 
@@ -733,10 +792,17 @@ mod tests {
         let mut checks = 0u32;
         let started = Instant::now();
         assert_eq!(
-            post_with(&store, &queued, &report, Duration::from_secs(60), || {
-                checks += 1;
-                checks >= 2
-            })?,
+            post_with(
+                &store,
+                &queued,
+                &report,
+                Duration::from_secs(60),
+                || anyhow::bail!("open should not be called"),
+                || {
+                    checks += 1;
+                    checks >= 2
+                },
+            )?,
             Post::Retry
         );
         assert_eq!(checks, 2);
@@ -748,13 +814,158 @@ mod tests {
         // must also bail before Rpc::open.
         let mut checks = 0u32;
         assert_eq!(
-            post_with(&store, &queued, &report, Duration::from_secs(60), || {
-                checks += 1;
-                checks >= 3
-            })?,
+            post_with(
+                &store,
+                &queued,
+                &report,
+                Duration::from_secs(60),
+                || anyhow::bail!("open should not be called"),
+                || {
+                    checks += 1;
+                    checks >= 3
+                },
+            )?,
             Post::Retry
         );
         assert_eq!(checks, 3);
+
+        // Active thread where stopping flips true right after Rpc::open or
+        // after queue_empty(4) must return Post::Retry without calling thread/resume.
+        let fake = store.home.join("fake-codex.sh");
+        let log = store.home.join("rpc-methods.log");
+        let eof_marker = store.home.join("rpc-clean-eof");
+        fs::write(
+            &fake,
+            format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"id":1,"result":{{"codexHome":"%s"}}}}\n' "$CODEX_HOME"
+      ;;
+    *'"method":"thread/queue/list"'*)
+      printf 'queue_list\n' >> '{log}'
+      printf '{{"id":4,"result":{{"data":[],"nextCursor":null}}}}\n'
+      ;;
+    *'"method":"thread/resume"'*)
+      printf 'resume\n' >> '{log}'
+      printf '{{"id":2,"result":{{"thread":{{"id":"{sid}","status":{{"type":"idle"}}}}}}}}\n'
+      ;;
+  esac
+done
+touch '{eof}'
+"#,
+                log = log.display(),
+                sid = watch.session,
+                eof = eof_marker.display(),
+            ),
+        )?;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+
+        // Flip stopping right after Rpc::open (check #4): neither queue_list nor resume runs.
+        let mut checks = 0u32;
+        assert_eq!(
+            post_with(
+                &store,
+                &queued,
+                &report,
+                Duration::from_secs(60),
+                || Rpc::open_program(&fake, &store.home, &store.root),
+                || {
+                    checks += 1;
+                    checks >= 4
+                },
+            )?,
+            Post::Retry
+        );
+        assert_eq!(checks, 4);
+        assert!(!log.exists(), "post_with sent RPCs after stopping flipped");
+        assert!(
+            eof_marker.exists(),
+            "Rpc::drop did not let fake exit cleanly"
+        );
+
+        // Flip stopping right after queue_empty(4) (check #5): queue_list runs, resume does not.
+        fs::remove_file(&eof_marker)?;
+        let mut checks = 0u32;
+        assert_eq!(
+            post_with(
+                &store,
+                &queued,
+                &report,
+                Duration::from_secs(60),
+                || Rpc::open_program(&fake, &store.home, &store.root),
+                || {
+                    checks += 1;
+                    checks >= 5
+                },
+            )?,
+            Post::Retry
+        );
+        assert_eq!(checks, 5);
+        assert_eq!(fs::read_to_string(&log)?.trim(), "queue_list");
+        assert!(
+            eof_marker.exists(),
+            "Rpc::drop did not let fake exit cleanly"
+        );
+
+        // Background send_with defers instead of degrading to NeedsHost when
+        // stopping flips during Rpc::open or thread/fork failure.
+        let mut watch = watch;
+        watch.cwd = store.home.clone();
+        watch.case = None;
+        {
+            let _guard = store.lock("state.lock")?;
+            store.save(&watch)?;
+        }
+        let bin = store.home.join(".local/bin/codex");
+        fs::create_dir_all(bin.parent().unwrap())?;
+        fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+        let future = Instant::now() + Duration::from_secs(120);
+        let stop_now = std::cell::Cell::new(false);
+        assert_eq!(
+            send_with(
+                &store,
+                &watch,
+                future,
+                Delivery::Background,
+                || {
+                    stop_now.set(true);
+                    anyhow::bail!("app-server interrupted by SIGTERM")
+                },
+                || stop_now.get(),
+            )?,
+            Some(Outcome::Defer)
+        );
+        // Without stopping, Rpc::open failure still yields NeedsHost.
+        assert_eq!(
+            send_with(
+                &store,
+                &watch,
+                future,
+                Delivery::Background,
+                || anyhow::bail!("broken app-server"),
+                || false,
+            )?,
+            Some(State(Phase::NeedsHost))
+        );
+        // Stopping right after Rpc::open defers before sending thread/fork.
+        let mut checks = 0u32;
+        assert_eq!(
+            send_with(
+                &store,
+                &watch,
+                future,
+                Delivery::Background,
+                || Rpc::open_program(&fake, &store.home, &watch.cwd),
+                || {
+                    checks += 1;
+                    checks >= 3
+                },
+            )?,
+            Some(Outcome::Defer)
+        );
         Ok(())
     }
 }

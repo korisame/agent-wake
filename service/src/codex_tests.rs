@@ -600,3 +600,155 @@ fn non_idle_only_writer_gates_are_nonblocking_and_respect_expiry_and_budget() ->
     drop(held_original);
     Ok(())
 }
+
+#[test]
+fn prepare_defers_on_stop_and_drops_rpc_cleanly_on_post_resume_sqlite_failure() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let store = Store::new(home.clone())?;
+    let bin = home.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let db_path = codex_dir.join("state_5.sqlite");
+    let db = rusqlite::Connection::open(&db_path)?;
+    db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER);")?;
+    let mut watch = job();
+    watch.cwd = home.clone();
+    watch.case = None;
+    db.execute("INSERT INTO threads VALUES(?1, 0)", [&watch.session])?;
+    drop(db);
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+
+    // SIGTERM arriving during Rpc::open failure must defer instead of NeedsHost.
+    let stop_now = std::cell::Cell::new(false);
+    assert!(matches!(
+        prepare_with(
+            &store,
+            &watch,
+            || {
+                stop_now.set(true);
+                anyhow::bail!("interrupted by SIGTERM")
+            },
+            || stop_now.get(),
+        ),
+        Prepared::Defer
+    ));
+    // Without stopping, Rpc::open failure maps to NeedsHost.
+    assert!(matches!(
+        prepare_with(&store, &watch, || anyhow::bail!("broken codex"), || false,),
+        Prepared::NeedsHost
+    ));
+
+    // Transient state_5.sqlite outage AFTER Rpc::open + thread/resume succeeds
+    // must drop Rpc cleanly (closing stdin and waiting for clean exit) and
+    // return Prepared::Retry so the writer is released before retrying.
+    let fake = home.join("fake-codex-resume.sh");
+    let backup = codex_dir.join("state_5.sqlite.moved");
+    let eof_marker = home.join("resume-clean-eof");
+    fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"id":1,"result":{{"codexHome":"%s"}}}}\n' "$CODEX_HOME"
+      ;;
+    *'"method":"thread/resume"'*)
+      mv '{db}' '{bak}'
+      printf '{{"id":2,"result":{{"thread":{{"id":"{sid}","status":{{"type":"idle"}}}}}}}}\n'
+      ;;
+  esac
+done
+touch '{eof}'
+"#,
+            db = db_path.display(),
+            bak = backup.display(),
+            sid = watch.session,
+            eof = eof_marker.display(),
+        ),
+    )?;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+
+    let result = prepare_with(
+        &store,
+        &watch,
+        || Rpc::open_program(&fake, &store.home, &watch.cwd),
+        || false,
+    );
+    assert!(
+        matches!(result, Prepared::Retry),
+        "post-resume transient SQLite failure should return Retry"
+    );
+    assert!(
+        eof_marker.exists(),
+        "Rpc::drop must cleanly close stdin and reap app-server before returning Retry"
+    );
+    fs::rename(&backup, &db_path)?;
+
+    // Stopping right after Rpc::open must also defer without calling thread/resume.
+    let mut checks = 0u32;
+    let res = prepare_with(
+        &store,
+        &watch,
+        || Rpc::open_program(&fake, &store.home, &watch.cwd),
+        || {
+            checks += 1;
+            checks >= 3
+        },
+    );
+    assert!(matches!(res, Prepared::Defer));
+    assert!(db_path.exists(), "thread/resume ran despite stopping()");
+    Ok(())
+}
+
+#[test]
+fn pre_spawn_hermes_and_agy_errors_return_needs_host_not_uncertain() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let _store = Store::new(home.clone())?;
+
+    // Hermes target whose state.db is absent fails pre-spawn with NeedsHost, not Err.
+    let mut hermes_job = job();
+    hermes_job.target = Target::Hermes;
+    hermes_job.session = format!("local-{}", "ab".repeat(32));
+    hermes_job.cwd = home.clone();
+    hermes_job.case = None;
+    assert_eq!(
+        dispatch::send(&home, &hermes_job)?,
+        dispatch::Outcome::State(Phase::NeedsHost)
+    );
+
+    // Agy target with valid binary & conversation DB, but unreadable/missing
+    // brief (failing agy::Transfer::create before spawn) returns NeedsHost, not Err.
+    let agy_bin = home.join(".local/bin/agy");
+    fs::create_dir_all(agy_bin.parent().unwrap())?;
+    fs::write(&agy_bin, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700))?;
+    let conv_dir = home.join(".gemini/antigravity-cli/conversations");
+    fs::create_dir_all(&conv_dir)?;
+    let mut agy_job = job();
+    agy_job.target = Target::Agy;
+    agy_job.cwd = home.clone();
+    agy_job.case = Some("private-case".into());
+    fs::write(conv_dir.join(format!("{}.db", agy_job.session)), b"")?;
+    let briefs = home.join("Library/Application Support/Agent Wake/briefs");
+    fs::create_dir_all(&briefs)?;
+    fs::set_permissions(&briefs, fs::Permissions::from_mode(0o700))?;
+    let brief = briefs.join("private-case.md");
+    fs::write(&brief, b"brief")?;
+    // Mode 0o000 passes symlink_metadata() validation (mode & 0o077 == 0)
+    // but fails open() inside agy::Transfer::create before spawning agy.
+    fs::set_permissions(&brief, fs::Permissions::from_mode(0o000))?;
+    let outcome = dispatch::send(&home, &agy_job)?;
+    fs::set_permissions(&brief, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(outcome, dispatch::Outcome::State(Phase::NeedsHost));
+    Ok(())
+}

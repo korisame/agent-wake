@@ -54,9 +54,10 @@ fn lookup(pid: u32) -> Result<Process> {
             size,
         )
     };
-    if read != size {
+    if read <= 0 {
         return classify_lookup_error(io::Error::last_os_error());
     }
+    ensure!(read == size, "unexpected process info size");
     // SAFETY: exactly one complete structure was written.
     let meta = unsafe { out.assume_init() };
     ensure!(meta.pbi_pid == pid, "process changed");

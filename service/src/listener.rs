@@ -83,6 +83,10 @@ fn observe_codex_turn(
     }
     completed
 }
+fn should_defer_dispatch(stopping: bool, busy: &HashSet<String>, session: &str) -> bool {
+    stopping || busy.contains(session) || busy.len() >= 4
+}
+
 pub(super) fn serve(store: Store) -> Result<()> {
     let _owner = store.lock("service.lock")?;
     STOP.store(false, Ordering::Relaxed);
@@ -217,6 +221,9 @@ pub(super) fn serve(store: Store) -> Result<()> {
             && publishers.is_empty()
             && next_publication.is_none()
         {
+            break;
+        }
+        if STOP.load(Ordering::Relaxed) {
             break;
         }
         let has_beeper = required.contains(&App::Beeper);
@@ -387,10 +394,11 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 }
             }
             if dispatch {
-                if busy.contains(&j.session) || busy.len() >= 4 {
+                if should_defer_dispatch(STOP.load(Ordering::Relaxed), &busy, &j.session) {
                     // Retain the hit even if the file disappears or the source
-                    // changes before a slot opens. The delivery descriptor or
-                    // host observer will wake us when the current turn ends.
+                    // changes before a slot opens or while the listener is stopping.
+                    // The delivery descriptor or host observer will wake us when
+                    // the current turn ends or the next listener starts.
                     j.emitted = true;
                     j.phase = Phase::Armed;
                     dispatch = false;
@@ -544,5 +552,19 @@ mod tests {
         let mut ev2 = Events::new()?;
         assert!(observe_codex_turn(&home, &sid, &mut codex_turns, &mut ev2));
         Ok(())
+    }
+
+    #[test]
+    fn stopping_defers_new_dispatches_even_with_free_slots() {
+        let mut busy = HashSet::new();
+        assert!(!should_defer_dispatch(false, &busy, "s1"));
+        assert!(should_defer_dispatch(true, &busy, "s1"));
+        busy.insert("s1".to_owned());
+        assert!(should_defer_dispatch(false, &busy, "s1"));
+        assert!(!should_defer_dispatch(false, &busy, "s2"));
+        for s in ["s2", "s3", "s4"] {
+            busy.insert(s.to_owned());
+        }
+        assert!(should_defer_dispatch(false, &busy, "s5"));
     }
 }

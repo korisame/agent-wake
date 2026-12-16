@@ -110,7 +110,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
         Target::Codex => return codex::send(home, job),
         Target::Wait => bail!("a local wait cannot dispatch"),
         Target::Hermes => {
-            if validate(home, job).is_err() {
+            if validate_common(home, job).is_err() {
                 return Ok(Outcome::State(Phase::NeedsHost));
             }
             return Ok(Outcome::State(hermes::send(home, job)?));
@@ -121,9 +121,22 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
             }
         }
     }
-    let packet = agy::Transfer::create(home, job)?;
-    let mut out = tempfile::tempfile()?;
-    let mut cmd = Command::new(deadline::path()?);
+    let Ok(packet) = agy::Transfer::create(home, job) else {
+        return Ok(Outcome::State(Phase::NeedsHost));
+    };
+    let Ok(mut out) = tempfile::tempfile() else {
+        return Ok(Outcome::State(Phase::NeedsHost));
+    };
+    let Ok(watchdog) = deadline::path() else {
+        return Ok(Outcome::State(Phase::NeedsHost));
+    };
+    let Some(packet_path) = packet.path().to_str() else {
+        return Ok(Outcome::State(Phase::NeedsHost));
+    };
+    let Ok(stdout) = out.try_clone() else {
+        return Ok(Outcome::State(Phase::NeedsHost));
+    };
+    let mut cmd = Command::new(watchdog);
     cmd.current_dir(&job.cwd)
         .args(["-k", "10", "900"])
         .arg(home.join(".local/bin/agy"))
@@ -131,10 +144,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
             "--conversation",
             &job.session,
             "--add-dir",
-            packet
-                .path()
-                .to_str()
-                .context("non-UTF8 temporary directory")?,
+            packet_path,
             "--print",
             packet.prompt(job),
             "--print-timeout",
@@ -149,11 +159,15 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
     if let Some(model) = &job.agy_model {
         cmd.args(["--model", model]);
     }
-    let exit = cmd
+    let Ok(mut child) = cmd
         .stdin(Stdio::null())
-        .stdout(out.try_clone()?)
+        .stdout(stdout)
         .stderr(Stdio::null())
-        .status()?;
+        .spawn()
+    else {
+        return Ok(Outcome::State(Phase::NeedsHost));
+    };
+    let exit = child.wait()?;
     if !exit.success() {
         return Ok(Outcome::State(Phase::Uncertain));
     }

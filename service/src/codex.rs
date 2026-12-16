@@ -213,9 +213,11 @@ fn current_dispatch(store: &Store, job: &Job) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Prepared<T> {
     Ready(T),
     Retry,
+    Defer,
     NeedsHost,
 }
 
@@ -235,20 +237,56 @@ fn validate_codex_delivery(store: &Store, job: &Job) -> Prepared<()> {
 // Only initialize and resume in this step. A failure here can be recovered
 // without replaying an event. Don't hold the state lock during an RPC.
 fn prepare(store: &Store, job: &Job) -> Prepared<(Rpc, Route)> {
+    prepare_with(
+        store,
+        job,
+        || Rpc::open(&store.home, &job.cwd),
+        listener::stopping,
+    )
+}
+
+fn prepare_with(
+    store: &Store,
+    job: &Job,
+    open: impl FnOnce() -> Result<Rpc>,
+    mut stopping: impl FnMut() -> bool,
+) -> Prepared<(Rpc, Route)> {
+    if stopping() {
+        return Prepared::Defer;
+    }
     match validate_codex_delivery(store, job) {
         Prepared::Ready(()) => {}
         Prepared::Retry => return Prepared::Retry,
+        Prepared::Defer => return Prepared::Defer,
         Prepared::NeedsHost => return Prepared::NeedsHost,
     }
-    let Ok(mut rpc) = Rpc::open(&store.home, &job.cwd) else {
-        return Prepared::NeedsHost;
+    if stopping() {
+        return Prepared::Defer;
+    }
+    let Ok(mut rpc) = open() else {
+        return if stopping() {
+            Prepared::Defer
+        } else {
+            Prepared::NeedsHost
+        };
     };
+    if stopping() {
+        return Prepared::Defer;
+    }
     let Ok(route) = resume(&mut rpc, job) else {
-        return Prepared::NeedsHost;
+        return if stopping() {
+            Prepared::Defer
+        } else {
+            Prepared::NeedsHost
+        };
     };
+    if stopping() {
+        return Prepared::Defer;
+    }
     match validate_codex_delivery(store, job) {
         Prepared::Ready(()) => Prepared::Ready((rpc, route)),
         Prepared::Retry => Prepared::Retry,
+        Prepared::Defer => Prepared::Defer,
         Prepared::NeedsHost => Prepared::NeedsHost,
     }
 }
@@ -478,29 +516,59 @@ fn send_once(store: &Store, job: &Job, end: Instant, mode: Delivery) -> Result<A
         match validate_codex_delivery(store, job) {
             Prepared::Ready(()) => {}
             Prepared::Retry => return Ok(Attempt::Retry),
+            Prepared::Defer => return Ok(Attempt::Done(Defer)),
             Prepared::NeedsHost => return Ok(Attempt::Done(State(Phase::NeedsHost))),
         }
         if !has_turn_budget(end) {
             return Ok(Attempt::Done(State(Phase::NeedsHost)));
         }
+        if listener::stopping() {
+            return Ok(Attempt::Done(Defer));
+        }
         let Ok(mut rpc) = Rpc::open(&store.home, &job.cwd) else {
-            return Ok(Attempt::Retry);
+            return Ok(if listener::stopping() {
+                Attempt::Done(Defer)
+            } else {
+                Attempt::Retry
+            });
         };
+        if listener::stopping() {
+            return Ok(Attempt::Done(Defer));
+        }
         // Check the queue before calling thread/resume so an idle-only wake
         // never briefly steals writer ownership while a user draft is queued,
         // and re-check after acquiring the writer to close any draft race.
         if !matches!(background::queue_empty(&mut rpc, 4, &job.session), Ok(true)) {
-            return Ok(Attempt::Retry);
+            return Ok(if listener::stopping() {
+                Attempt::Done(Defer)
+            } else {
+                Attempt::Retry
+            });
+        }
+        if listener::stopping() {
+            return Ok(Attempt::Done(Defer));
         }
         let Ok(Route::Tool) = resume(&mut rpc, job) else {
-            return Ok(Attempt::Retry);
+            return Ok(if listener::stopping() {
+                Attempt::Done(Defer)
+            } else {
+                Attempt::Retry
+            });
         };
+        if listener::stopping() {
+            return Ok(Attempt::Done(Defer));
+        }
         if !matches!(background::queue_empty(&mut rpc, 5, &job.session), Ok(true)) {
-            return Ok(Attempt::Retry);
+            return Ok(if listener::stopping() {
+                Attempt::Done(Defer)
+            } else {
+                Attempt::Retry
+            });
         }
         match validate_codex_delivery(store, job) {
             Prepared::Ready(()) => {}
             Prepared::Retry => return Ok(Attempt::Retry),
+            Prepared::Defer => return Ok(Attempt::Done(Defer)),
             Prepared::NeedsHost => return Ok(Attempt::Done(State(Phase::NeedsHost))),
         }
         (rpc, Route::Tool)
@@ -508,6 +576,7 @@ fn send_once(store: &Store, job: &Job, end: Instant, mode: Delivery) -> Result<A
         match prepare(store, job) {
             Prepared::Ready(prepared) => prepared,
             Prepared::Retry => return Ok(Attempt::Retry),
+            Prepared::Defer => return Ok(Attempt::Done(Defer)),
             Prepared::NeedsHost => return Ok(Attempt::Done(State(Phase::NeedsHost))),
         }
     };

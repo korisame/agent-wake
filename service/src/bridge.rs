@@ -4,6 +4,27 @@ use super::*;
 use agent_wake::ipc::{self, Reply};
 use std::os::unix::net::{UnixListener, UnixStream};
 
+fn accept_within(listener: &UnixListener, timeout: Duration) -> Result<UnixStream> {
+    listener.set_nonblocking(true)?;
+    let accept_deadline = Instant::now() + timeout;
+    loop {
+        let ev = Events::new()?;
+        ev.readable(listener)?;
+        match listener.accept() {
+            Ok((stream, _)) => return Ok(stream),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let remaining = accept_deadline.saturating_duration_since(Instant::now());
+                ensure!(
+                    !remaining.is_zero() && ev.wait(remaining)?,
+                    "no reader response"
+                );
+            }
+            Err(e) => return Err(e).context("Mail Reader connection"),
+        }
+    }
+}
+
 pub(crate) struct Peer {
     stream: UnixStream,
     initial: bool,
@@ -31,28 +52,7 @@ impl Peer {
             .arg(&socket)
             .output()?;
         ensure!(status.status.success(), "no reader response");
-        listener.set_nonblocking(true)?;
-        let accept_deadline = Instant::now() + Duration::from_secs(14);
-        let (mut stream, _) = loop {
-            let ev = Events::new()?;
-            ev.readable(&listener)?;
-            match listener.accept() {
-                Ok(conn) => break conn,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    let remaining = accept_deadline.saturating_duration_since(Instant::now());
-                    ensure!(
-                        !remaining.is_zero() && ev.wait(remaining)?,
-                        "no reader response"
-                    );
-                }
-                Err(e) => return Err(e).context("Mail Reader connection"),
-            }
-        };
+        let mut stream = accept_within(&listener, Duration::from_secs(14))?;
         // Darwin inherits O_NONBLOCK from the listening descriptor. Restore
         // bounded blocking I/O before reading even the first frame.
         stream.set_nonblocking(false)?;
@@ -240,5 +240,41 @@ mod tests {
         assert!(new.observe(19, vec![(13, "new".into())]));
         assert!(response(old, new, true, false)?);
         Ok(())
+    }
+
+    #[test]
+    fn accept_within_handles_delayed_peer_eintr_and_timeout() -> Result<()> {
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir_in("/private/tmp")?;
+        let sock = dir.path().join("reader");
+        let listener = UnixListener::bind(&sock)?;
+
+        // Timeout with no peer fails cleanly.
+        let err = accept_within(&listener, Duration::from_millis(60)).unwrap_err();
+        assert_eq!(err.to_string(), "no reader response");
+
+        crate::with_sigusr1_noop(|| -> Result<()> {
+            let (tid_tx, tid_rx) = mpsc::channel::<usize>();
+            let sock_peer = sock.clone();
+            let accepter = std::thread::spawn(move || -> Result<UnixStream> {
+                // SAFETY: pthread_self has no preconditions.
+                tid_tx.send(unsafe { libc::pthread_self() } as usize)?;
+                accept_within(&listener, Duration::from_secs(3))
+            });
+
+            let tid = tid_rx.recv_timeout(Duration::from_secs(2))? as libc::pthread_t;
+            std::thread::sleep(Duration::from_millis(40));
+            for _ in 0..3 {
+                // SAFETY: accepter thread is alive in accept_within.
+                let _ = unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let client = UnixStream::connect(&sock_peer)?;
+            let accepted = accepter.join().unwrap()?;
+            drop(accepted);
+            drop(client);
+            Ok(())
+        })
     }
 }

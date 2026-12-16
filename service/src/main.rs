@@ -1461,4 +1461,33 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn with_sigusr1_noop<R>(f: impl FnOnce() -> R) -> R {
+    use std::sync::Mutex;
+    static LOCK: Mutex<()> = Mutex::new(());
+    extern "C" fn noop(_: i32) {}
+
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut prev = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
+    action.sa_sigaction = noop as *const () as usize;
+    action.sa_flags = 0;
+    // SAFETY: valid signal and valid sigaction structs while holding LOCK.
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGUSR1, &action, prev.as_mut_ptr()) },
+        0
+    );
+    struct Restore(libc::sigaction);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: restoring previous SIGUSR1 disposition while holding LOCK.
+            unsafe {
+                libc::sigaction(libc::SIGUSR1, &self.0, std::ptr::null_mut());
+            }
+        }
+    }
+    let _restore = Restore(unsafe { prev.assume_init() });
+    f()
+}
+
+#[cfg(test)]
 mod tests;
