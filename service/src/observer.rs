@@ -17,23 +17,54 @@ fn defer_on_stop(store: &Store, id: &str, pid: u32, birth: u64) -> Result<()> {
     let Ok(mut j) = store.get(id) else {
         return Ok(());
     };
-    if j.phase == Phase::Dispatching
+    if j.phase.active()
+        && j.phase != Phase::NeedsHost
         && j.reader == Some(pid)
         && j.runtime.boot == recovery::boot()?
         && j.runtime.birth == Some(birth)
     {
-        j.emitted = true;
-        j.phase = Phase::Armed;
-        j.changed = now();
+        if j.phase == Phase::Dispatching {
+            j.emitted = true;
+            j.phase = Phase::Armed;
+            j.changed = now();
+        }
+        // Clear this exiting reader's birth token while preserving j.reader so
+        // a still-running listener immediately sees !recovery::alive() and
+        // respawns a fresh host-events reader instead of re-dispatching to us.
+        j.runtime.birth = None;
+        j.runtime.bridge = false;
+        j.runtime.unfiltered = false;
         store.save(&j)?;
     }
     Ok(())
+}
+
+struct StopDefer<'a> {
+    store: &'a Store,
+    id: &'a str,
+    pid: u32,
+    birth: u64,
+}
+impl Drop for StopDefer<'_> {
+    fn drop(&mut self) {
+        if listener::stopping() {
+            let _ = defer_on_stop(self.store, self.id, self.pid, self.birth);
+        }
+    }
 }
 
 pub(super) fn host_events(store: Store, id: String) -> Result<()> {
     listener::install_stop_handler()?;
     let pid = std::process::id();
     let birth = recovery::birth(pid)?;
+    // Declare before lease/bridge/pinned/badge so reverse drop order releases
+    // client leases and readers first, then runs defer_on_stop even on early ?.
+    let _stop_defer = StopDefer {
+        store: &store,
+        id: &id,
+        pid,
+        birth,
+    };
     let mut candidates = artifact::Candidates::default();
     let mut lease = None;
     let mut bridge: Option<bridge::Peer> = None;
@@ -152,7 +183,9 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
             }
             if let Some(app) = j.source.app() {
                 if lease.is_none() {
+                    ensure!(!listener::stopping(), "stopping");
                     lease = Some(app.acquire(&store.home)?);
+                    ensure!(!listener::stopping(), "stopping");
                 }
                 if !lease.as_ref().context("missing client")?.alive(&ev) {
                     // Once the owner exits, don't reopen an app the user closed.
@@ -353,8 +386,5 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
     drop(badge);
     drop(pinned);
     drop(lease);
-    if listener::stopping() {
-        defer_on_stop(&store, &id, pid, birth)?;
-    }
     Ok(())
 }

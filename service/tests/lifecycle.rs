@@ -1030,3 +1030,149 @@ fn listener_adopts_worker_for_newly_needs_host_watch() -> Result<()> {
     )?;
     Ok(())
 }
+
+#[test]
+fn host_events_sigterm_while_listener_running_defers_and_respawns_without_uncertain() -> Result<()>
+{
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let (_svc, anchor) = support::first(&home, &["watch", "--target", "wait", "signal", "anchor"])?;
+    let root = home.join("Library/Application Support/Agent Wake");
+    let docs = home.join("Documents");
+    fs::create_dir_all(&docs)?;
+
+    let bin = home.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+
+    let session = uuid::Uuid::new_v4().to_string();
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let db = rusqlite::Connection::open(codex_dir.join("state_5.sqlite"))?;
+    db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER);")?;
+    db.execute("INSERT INTO threads VALUES(?1, 0)", [&session])?;
+    drop(db);
+
+    let digest = hex::encode(Sha256::digest(session.as_bytes()));
+    let writer_lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("codex-writer-{digest}.lock")))?;
+    writer_lock.try_lock()?;
+
+    // Register a protected-folder Codex idle-only watch while listener::serve is live.
+    let out = command(
+        &home,
+        &[
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &session,
+            "--codex-idle-only",
+            "signal",
+            "live-sigterm",
+        ],
+    )
+    .current_dir(&docs)
+    .output()?;
+    ensure!(out.status.success(), "watch registration failed: {out:?}");
+    let created: Value = serde_json::from_slice(&out.stdout)?;
+    let id = created["id"].as_str().unwrap().to_owned();
+    let initial_reader = created["reader"].as_u64().unwrap() as u32;
+
+    // 1. SIGTERM on idle host-events while listener is live must cleanly respawn.
+    // SAFETY: positive PID of our own test host-events reader.
+    assert_eq!(
+        unsafe { libc::kill(initial_reader as i32, libc::SIGTERM) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let armed_reader = loop {
+        let state = run(&home, &["show", &id])?;
+        assert_ne!(state["phase"], "needs_host");
+        assert_ne!(state["phase"], "uncertain");
+        if state["phase"] == "armed"
+            && let Some(r) = state["reader"].as_u64()
+            && r != u64::from(initial_reader)
+        {
+            break r as u32;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "listener did not respawn idle host-events reader: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    // 2. Emit so host-events parks pre-submission inside deliver() -> codex::send(),
+    // then SIGTERM host-events WHILE listener::serve IS STILL RUNNING.
+    run(&home, &["emit", &id, "--generation", "1"])?;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let state = run(&home, &["show", &id])?;
+        if state["phase"] == "dispatching" && state["reader"] == u64::from(armed_reader) {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "watch did not enter dispatching: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::thread::sleep(Duration::from_millis(250));
+
+    // SAFETY: positive PID of our own test host-events reader.
+    assert_eq!(unsafe { libc::kill(armed_reader as i32, libc::SIGTERM) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let replacement = loop {
+        let state = run(&home, &["show", &id])?;
+        assert_ne!(
+            state["phase"], "uncertain",
+            "live listener marked SIGTERM-deferred host-events watch uncertain: {state}"
+        );
+        if state["phase"] == "dispatching"
+            && let Some(r) = state["reader"].as_u64()
+            && r != u64::from(armed_reader)
+        {
+            break r as u32;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "live listener did not respawn deferred dispatching reader: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    // Verify the old reader exited cleanly and cancel the watch + anchor.
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    while agent_wake::process::birth(armed_reader).is_ok() {
+        ensure!(Instant::now() < exit_deadline, "old reader did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run(&home, &["cancel", &id, "--generation", "1"])?;
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    while agent_wake::process::birth(replacement).is_ok() {
+        ensure!(
+            Instant::now() < exit_deadline,
+            "replacement reader did not exit after cancel"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run(
+        &home,
+        &[
+            "cancel",
+            anchor["id"].as_str().unwrap(),
+            "--generation",
+            "1",
+        ],
+    )?;
+    writer_lock.unlock()?;
+    drop(writer_lock);
+    Ok(())
+}

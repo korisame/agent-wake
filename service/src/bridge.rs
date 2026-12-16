@@ -36,6 +36,7 @@ pub(crate) struct Peer {
 }
 impl Peer {
     pub fn start(home: &Path, id: Option<&str>) -> Result<Self> {
+        ensure!(!listener::stopping(), "stopping");
         let bundle = ipc::reader(home);
         let exe = bundle.join(ipc::COMPONENT);
         ensure!(

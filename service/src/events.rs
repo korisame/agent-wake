@@ -47,20 +47,27 @@ impl Events {
             udata: std::ptr::null_mut(),
         };
         // SAFETY: one initialized change, no output, no timeout. The kernel copies the change.
-        if unsafe {
-            libc::kevent(
-                self.fd.as_raw_fd(),
-                &e,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error().into());
+        // EV_ADD is idempotent, so retry if a signal interrupts registration.
+        loop {
+            if unsafe {
+                libc::kevent(
+                    self.fd.as_raw_fd(),
+                    &e,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            } == 0
+            {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err.into());
         }
-        Ok(())
     }
     pub fn watch(&mut self, path: &Path) -> Result<()> {
         if self.paths.contains(path) {

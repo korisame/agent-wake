@@ -9,7 +9,7 @@ static INTERRUPT: AtomicI32 = AtomicI32::new(0);
 extern "C" fn interrupt(signal: i32) {
     INTERRUPT.store(signal, Ordering::Relaxed);
 }
-fn interrupted() -> bool {
+pub(crate) fn interrupted() -> bool {
     INTERRUPT.load(Ordering::Relaxed) != 0
 }
 

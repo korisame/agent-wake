@@ -17,6 +17,38 @@ const LIMIT: Duration = Duration::from_secs(3);
 const STABLE: Duration = Duration::from_millis(500);
 const COALESCE: Duration = Duration::from_millis(100);
 
+fn read_ready_byte(stream: &mut std::os::unix::net::UnixStream, timeout: Duration) -> Result<u8> {
+    use std::io::{ErrorKind, Read};
+    stream.set_nonblocking(true)?;
+    let deadline = Instant::now() + timeout;
+    let mut byte = [0u8];
+    loop {
+        let ev = agent_wake::events::Events::new()?;
+        ev.cancellation(libc::SIGTERM)?;
+        ev.cancellation(libc::SIGINT)?;
+        ev.cancellation(libc::SIGHUP)?;
+        ev.readable(stream)?;
+        ensure!(
+            !crate::listener::stopping() && !crate::listen::interrupted(),
+            "stopping"
+        );
+        match stream.read(&mut byte) {
+            Ok(1) => return Ok(byte[0]),
+            Ok(0) => anyhow::bail!("reader disconnected"),
+            Ok(_) => unreachable!(),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                ensure!(
+                    !remaining.is_zero() && ev.wait(remaining)?,
+                    "reader startup timeout"
+                );
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 struct Shell {
     tab: Option<Element>,
     page: Option<Element>,

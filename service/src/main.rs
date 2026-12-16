@@ -789,10 +789,17 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
         }
         phase = match outcome {
             Outcome::Defer => {
-                // Graceful listener stop before any bytes crossed the adapter
-                // pipe. Keep the matched event armed for the next listener.
+                // Graceful listener or observer stop before any bytes crossed
+                // the adapter pipe. Keep the matched event armed for the next
+                // listener, and mark an exiting host-events reader departed so
+                // a live listener never re-dispatches to it during teardown.
                 j.emitted = true;
                 j.phase = Phase::Armed;
+                if j.reader == Some(std::process::id()) {
+                    j.runtime.birth = None;
+                    j.runtime.bridge = false;
+                    j.runtime.unfiltered = false;
+                }
                 j.changed = now();
                 s.save(&j)?;
                 return Ok(());

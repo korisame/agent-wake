@@ -80,11 +80,8 @@ impl Reader {
                 // EOF communicates any error without exporting page or AX data.
                 let _ = observe(tx, rule, cursor, ttl);
             })?;
-        rx.set_read_timeout(Some(Duration::from_secs(9)))?;
-        let mut b = [0];
-        rx.read_exact(&mut b)?;
-        ensure!(b[0] == LIVE, "handoff unavailable");
-        rx.set_nonblocking(true)?;
+        let ready = super::read_ready_byte(&mut rx, Duration::from_secs(9))?;
+        ensure!(ready == LIVE, "handoff unavailable");
         Ok(Self(rx, false))
     }
     pub fn check(&mut self, rule: &Handoff, cursor: &Cursor, ev: &Events) -> Result<bool> {

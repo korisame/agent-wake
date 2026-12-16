@@ -483,3 +483,164 @@ fn sigterm_releases_mail_host_events_lifecycle_lease() -> Result<()> {
     assert_eq!(run(&h, &["show", &id])?["phase"], "armed");
     Ok(())
 }
+
+/// Verify that when SIGTERM hits a Mail host-events process parked pre-submission
+/// in deliver() -> codex::send() WHILE listener::serve is still running (and
+/// Drop for Lease takes ~250ms), the live listener NEVER re-dispatches to the
+/// dying host-events PID, never marks the watch Uncertain, releases the Mail
+/// lease cleanly, and respawns a fresh host-events reader.
+#[test]
+#[ignore = "requires one open Mail process on macOS"]
+fn sigterm_mail_host_events_with_live_listener_releases_lease_without_redispatch() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+    use support::{command, first, run};
+
+    let d = tempfile::tempdir()?;
+    let h = d.path().canonicalize()?;
+    let db = index(&h)?;
+    let (_svc, anchor) = first(&h, &["watch", "--target", "wait", "signal", "mail-anchor"])?;
+    let root = h.join("Library/Application Support/Agent Wake");
+
+    let body = b"import sys, time\nif len(sys.argv) == 8 and sys.argv[1:5] == ['--app', 'mail', 'begin', '--holder'] and sys.argv[6:] == ['--operation', 'read']:\n    print('deadbeef')\nelif sys.argv[1:] == ['--app', 'mail', 'end', 'deadbeef']:\n    time.sleep(0.25)\n    open('released', 'w').close()\nelse:\n    sys.exit(1)\n";
+    let script = h.join("mail-hook.py");
+    fs::write(&script, body)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o600))?;
+    let config = root.join("mail-lifecycle.json");
+    fs::write(
+        &config,
+        serde_json::to_vec(&serde_json::json!({
+            "script": script,
+            "sha256": hex::encode(Sha256::digest(body)),
+        }))?,
+    )?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+
+    let bin = h.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+
+    let session = uuid::Uuid::new_v4().to_string();
+    let codex_dir = h.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let cdb = Connection::open(codex_dir.join("state_5.sqlite"))?;
+    cdb.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER);")?;
+    cdb.execute("INSERT INTO threads VALUES(?1, 0)", [&session])?;
+    drop(cdb);
+
+    let digest = hex::encode(Sha256::digest(session.as_bytes()));
+    let writer_lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("codex-writer-{digest}.lock")))?;
+    writer_lock.try_lock()?;
+
+    let out = command(
+        &h,
+        &[
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &session,
+            "--codex-idle-only",
+            "mail",
+            "--mailbox",
+            "2",
+            "--from",
+            "sender@example.org",
+            "--conversation",
+            "22",
+            "--subject",
+            "ticket 84",
+        ],
+    )
+    .output()?;
+    ensure!(out.status.success(), "mail watch failed: {out:?}");
+    let created: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let id = created["id"].as_str().unwrap().to_owned();
+    let old_reader = created["reader"].as_u64().unwrap() as u32;
+
+    // Trigger a matching Mail message so host-events enters Phase::Dispatching.
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    db.execute(
+        "INSERT INTO messages(mailbox, date_received, message_id) VALUES(1, ?1, 77)",
+        [now_secs],
+    )?;
+    db.execute("INSERT INTO labels VALUES(2, 2)", [])?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let state = run(&h, &["show", &id])?;
+        if state["phase"] == "dispatching" && state["reader"] == u64::from(old_reader) {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "did not enter dispatching: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::thread::sleep(Duration::from_millis(250));
+    let _ = fs::remove_file(h.join("released"));
+
+    // SIGTERM host-events while listener::serve is live and Mail Lease teardown takes 250ms.
+    // SAFETY: positive PID of our own test host-events reader.
+    assert_eq!(unsafe { libc::kill(old_reader as i32, libc::SIGTERM) }, 0);
+
+    // Mid-teardown (while Drop for Lease is sleeping 250ms!), listener::serve must
+    // ALREADY have seen !recovery::alive() and replaced old_reader instead of
+    // re-dispatching to the dying PID.
+    std::thread::sleep(Duration::from_millis(100));
+    let mid = run(&h, &["show", &id])?;
+    assert_ne!(
+        mid["phase"], "uncertain",
+        "watch became uncertain mid-teardown: {mid}"
+    );
+    assert!(
+        !(mid["phase"] == "dispatching" && mid["reader"] == u64::from(old_reader)),
+        "live listener re-dispatched to dying host-events PID {old_reader} during Drop for Lease: {mid}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let new_reader = loop {
+        let state = run(&h, &["show", &id])?;
+        assert_ne!(
+            state["phase"], "uncertain",
+            "live listener marked watch uncertain: {state}"
+        );
+        if h.join("released").is_file()
+            && state["phase"] == "dispatching"
+            && let Some(r) = state["reader"].as_u64()
+            && r != u64::from(old_reader)
+        {
+            break r as u32;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "did not release lease and respawn fresh reader: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    };
+
+    run(&h, &["cancel", &id, "--generation", "1"])?;
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    while agent_wake::process::birth(new_reader).is_ok() {
+        ensure!(Instant::now() < exit_deadline, "replacement reader stuck");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run(
+        &h,
+        &[
+            "cancel",
+            anchor["id"].as_str().unwrap(),
+            "--generation",
+            "1",
+        ],
+    )?;
+    writer_lock.unlock()?;
+    drop(writer_lock);
+    Ok(())
+}

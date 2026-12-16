@@ -107,26 +107,52 @@ fn background_event(job: &Job) -> String {
     )
 }
 
+enum RunOutcome {
+    Finished(Option<String>),
+    Deferred,
+    NeedsHost,
+}
+
 fn run(
     store: &Store,
     job: &Job,
     mut rpc: Rpc,
     child: &str,
     end: Instant,
-) -> Result<Option<String>> {
-    let _binding = bind(store, job, child)?;
+    mut stopping: impl FnMut() -> bool,
+) -> Result<RunOutcome> {
+    let Ok(_binding) = bind(store, job, child) else {
+        return Ok(if stopping() {
+            RunOutcome::Deferred
+        } else {
+            RunOutcome::NeedsHost
+        });
+    };
     let message = background_event(job);
     rpc.allow_turn(end);
-    current_dispatch(store, job)?;
+    if stopping() {
+        return Ok(RunOutcome::Deferred);
+    }
+    if current_dispatch(store, job).is_err() {
+        return Ok(if stopping() {
+            RunOutcome::Deferred
+        } else {
+            RunOutcome::NeedsHost
+        });
+    }
+    if stopping() {
+        return Ok(RunOutcome::Deferred);
+    }
+    rpc.begin_submission();
     rpc.write(&event_request(child, "agent_wake", &message))?;
     let mut receipt = Receipt::default();
     while !receipt.observe_event(&rpc.read()?, child, "agent_wake", &message)? {}
-    Ok(receipt.answer.filter(|s| {
+    Ok(RunOutcome::Finished(receipt.answer.filter(|s| {
         !matches!(
             s.trim(),
             "" | "AGENT_WAKE_SILENT" | "DONT_NOTIFY" | "NO_REPLY"
         )
-    }))
+    })))
 }
 
 pub(super) fn send(
@@ -206,10 +232,16 @@ fn send_with(
     if !has_turn_budget(end) {
         return Ok(Some(State(Phase::NeedsHost)));
     }
-    if let Some(answer) = run(store, job, rpc, &child, end)? {
-        publish(store, job, &answer, mode)?;
+    match run(store, job, rpc, &child, end, stopping)? {
+        RunOutcome::Deferred => Ok(Some(Outcome::Defer)),
+        RunOutcome::NeedsHost => Ok(Some(State(Phase::NeedsHost))),
+        RunOutcome::Finished(answer) => {
+            if let Some(answer) = answer {
+                publish(store, job, &answer, mode)?;
+            }
+            Ok(Some(State(Phase::Resumed)))
+        }
     }
-    Ok(Some(State(Phase::Resumed)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -573,6 +605,7 @@ fn post_with(
     }
     let local = promote(store, &queued.id)?;
     rpc.allow_turn(Instant::now() + Duration::from_secs(120));
+    rpc.begin_submission();
     rpc.write(&request)?;
     let mut receipt = Receipt::default();
     while !receipt.observe_event(&rpc.read()?, &report.session, "agent_wake_result", &message)? {}

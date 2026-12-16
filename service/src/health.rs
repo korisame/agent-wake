@@ -32,12 +32,19 @@ pub fn doctor(store: &Store, wait: Duration, service_only: bool) -> Result<()> {
         return Ok(());
     }
 }
-fn should_wait_recovery(healthy_prereqs: bool, launch_ok: bool, live: &[Job]) -> bool {
+fn should_wait_recovery(
+    healthy_prereqs: bool,
+    launch_ok: bool,
+    live: &[Job],
+    mut reader_alive: impl FnMut(&Job) -> bool,
+) -> bool {
     healthy_prereqs
         && (!launch_ok
             || live.iter().any(|j| {
                 j.phase != Phase::NeedsHost
-                    && (j.worker == 0 || matches!(j.phase, Phase::Starting | Phase::Retrying))
+                    && (j.worker == 0
+                        || matches!(j.phase, Phase::Starting | Phase::Retrying)
+                        || (j.reader.is_some() && !reader_alive(j)))
             }))
 }
 
@@ -138,7 +145,9 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         && codex_delivery.is_some()
         && reports.is_some()
         && deferred.is_some();
-    let recovering = should_wait_recovery(healthy_prereqs, launch_ok, &live);
+    let recovering = should_wait_recovery(healthy_prereqs, launch_ok, &live, |j| {
+        recovery::alive(j, &events)
+    });
     let report = serde_json::json!({
         "version":env!("CARGO_PKG_VERSION"), "ok":ok, "service_ready":service_ready,"current_login":launch_ok,
         "restored":live.iter().filter(|j|j.runtime.restored>0).count(),
@@ -317,11 +326,13 @@ mod tests {
             true,
             false,
             std::slice::from_ref(&needs_host_adopted),
+            |_| true,
         ));
         assert!(should_wait_recovery(
             true,
             false,
             &[needs_host_adopted.clone(), armed.clone()],
+            |_| true,
         ));
 
         // Once launch_ok is true and all non-NeedsHost watches have settled,
@@ -330,39 +341,65 @@ mod tests {
             true,
             true,
             std::slice::from_ref(&needs_host_adopted),
+            |_| true,
         ));
         assert!(!should_wait_recovery(
             true,
             true,
             &[needs_host_adopted.clone(), armed.clone()],
+            |_| true,
         ));
 
-        // Active non-NeedsHost watches still settling must keep waiting even
-        // alongside NeedsHost watches.
+        // Active non-NeedsHost watches still settling (or waiting for a dead
+        // reader to be respawned) must keep waiting even alongside NeedsHost watches.
         assert!(should_wait_recovery(
             true,
             true,
             &[needs_host_adopted.clone(), starting],
+            |_| true,
         ));
         assert!(should_wait_recovery(
             true,
             true,
             &[needs_host_adopted.clone(), retrying],
+            |_| true,
         ));
         assert!(should_wait_recovery(
             true,
             true,
             &[needs_host_adopted.clone(), unassigned],
+            |_| true,
+        ));
+        let mut dead_reader = make(Phase::Armed, 42);
+        dead_reader.reader = Some(999);
+        assert!(should_wait_recovery(
+            true,
+            true,
+            &[needs_host_adopted.clone(), dead_reader.clone()],
+            |_| false,
+        ));
+        assert!(!should_wait_recovery(
+            true,
+            true,
+            &[needs_host_adopted.clone(), dead_reader],
+            |_| true,
         ));
 
         // A NeedsHost watch itself does not keep waiting via the per-job check
         // once launch_ok is true, and invalid prereqs never wait.
-        let needs_host_zero = make(Phase::NeedsHost, 0);
-        assert!(!should_wait_recovery(true, true, &[needs_host_zero]));
+        let mut needs_host_zero = make(Phase::NeedsHost, 0);
+        needs_host_zero.reader = Some(999);
+        assert!(!should_wait_recovery(
+            true,
+            true,
+            &[needs_host_zero],
+            |_| false,
+        ));
         assert!(!should_wait_recovery(
             false,
             false,
             &[needs_host_adopted, armed],
+            |_| true,
         ));
     }
 }

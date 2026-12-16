@@ -106,35 +106,45 @@ pub(super) enum Outcome {
     Finish,
 }
 pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
+    if listener::stopping() {
+        return Ok(Outcome::Defer);
+    }
+    let pre_spawn = || {
+        if listener::stopping() {
+            Outcome::Defer
+        } else {
+            Outcome::State(Phase::NeedsHost)
+        }
+    };
     match job.target {
         Target::Codex => return codex::send(home, job),
         Target::Wait => bail!("a local wait cannot dispatch"),
         Target::Hermes => {
             if validate_common(home, job).is_err() {
-                return Ok(Outcome::State(Phase::NeedsHost));
+                return Ok(pre_spawn());
             }
-            return Ok(Outcome::State(hermes::send(home, job)?));
+            return hermes::send(home, job);
         }
         Target::Agy => {
             if validate(home, job).is_err() {
-                return Ok(Outcome::State(Phase::NeedsHost));
+                return Ok(pre_spawn());
             }
         }
     }
     let Ok(packet) = agy::Transfer::create(home, job) else {
-        return Ok(Outcome::State(Phase::NeedsHost));
+        return Ok(pre_spawn());
     };
     let Ok(mut out) = tempfile::tempfile() else {
-        return Ok(Outcome::State(Phase::NeedsHost));
+        return Ok(pre_spawn());
     };
     let Ok(watchdog) = deadline::path() else {
-        return Ok(Outcome::State(Phase::NeedsHost));
+        return Ok(pre_spawn());
     };
     let Some(packet_path) = packet.path().to_str() else {
-        return Ok(Outcome::State(Phase::NeedsHost));
+        return Ok(pre_spawn());
     };
     let Ok(stdout) = out.try_clone() else {
-        return Ok(Outcome::State(Phase::NeedsHost));
+        return Ok(pre_spawn());
     };
     let mut cmd = Command::new(watchdog);
     cmd.current_dir(&job.cwd)
@@ -168,7 +178,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
         .stderr(Stdio::null())
         .spawn()
     else {
-        return Ok(Outcome::State(Phase::NeedsHost));
+        return Ok(pre_spawn());
     };
     let exit = child.wait()?;
     if !exit.success() {

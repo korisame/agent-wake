@@ -42,7 +42,26 @@ fn confirmed(v: &Value, id: &str, provider: &str, model: &str, cost: &str) -> bo
         && v["cost_status"] == cost
         && v["api_calls"].as_u64().is_some_and(|n| n > 0)
 }
-pub fn send(home: &Path, job: &Job) -> Result<Phase> {
+pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
+    send_with(home, job, listener::stopping)
+}
+
+fn send_with(
+    home: &Path,
+    job: &Job,
+    mut stopping: impl FnMut() -> bool,
+) -> Result<dispatch::Outcome> {
+    use dispatch::Outcome::{Defer, State};
+    if stopping() {
+        return Ok(Defer);
+    }
+    let pre_spawn = |stopping: &mut dyn FnMut() -> bool| {
+        if stopping() {
+            Defer
+        } else {
+            State(Phase::NeedsHost)
+        }
+    };
     let message = trigger(job.cursor.ending);
     let Ok(binding::Route {
         db,
@@ -52,12 +71,12 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
         pin,
     }) = session(home, job)
     else {
-        return Ok(Phase::NeedsHost);
+        return Ok(pre_spawn(&mut stopping));
     };
     let Ok(start): std::result::Result<i64, _> =
         db.query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0))
     else {
-        return Ok(Phase::NeedsHost);
+        return Ok(pre_spawn(&mut stopping));
     };
     drop(db);
     let Ok(temp) = tempfile::Builder::new()
@@ -65,14 +84,17 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
     else {
-        return Ok(Phase::NeedsHost);
+        return Ok(pre_spawn(&mut stopping));
     };
     let receipt = temp.path().join("usage.json");
     let (Ok(watchdog), Ok(hermes_home), Ok(hermes_cli)) =
         (deadline::path(), pin.directory(home), path(home))
     else {
-        return Ok(Phase::NeedsHost);
+        return Ok(pre_spawn(&mut stopping));
     };
+    if stopping() {
+        return Ok(Defer);
+    }
     let Ok(mut child) = Command::new(watchdog)
         .current_dir(&job.cwd)
         .env_clear()
@@ -110,11 +132,11 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
         .stderr(Stdio::null())
         .spawn()
     else {
-        return Ok(Phase::NeedsHost);
+        return Ok(pre_spawn(&mut stopping));
     };
     let status = child.wait()?;
     if !status.success() {
-        return Ok(Phase::Uncertain);
+        return Ok(State(Phase::Uncertain));
     }
     let f = File::options()
         .read(true)
@@ -130,7 +152,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
     );
     let v: Value = serde_json::from_reader(std::io::Read::take(f, 65537))?;
     if !confirmed(&v, &job.session, &provider, &model, &cost) {
-        return Ok(Phase::Uncertain);
+        return Ok(State(Phase::Uncertain));
     }
     let again = session(home, job)?;
     // Verify that exactly one new user event and one completed reply actually
@@ -142,11 +164,11 @@ pub fn send(home: &Path, job: &Job) -> Result<Phase> {
              < max(id) FILTER (WHERE role='assistant' AND finish_reason='stop')
          FROM messages NOT INDEXED WHERE id>?1 AND session_id=?2 AND active=1",
         params![start,job.session,message],|r|r.get::<_,Option<bool>>(0))?.unwrap_or(false);
-    Ok(if matched && pin == again.pin {
+    Ok(State(if matched && pin == again.pin {
         Phase::Resumed
     } else {
         Phase::Uncertain
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -195,5 +217,56 @@ mod tests {
             bad[key] = Value::Null;
             assert!(!verify(&bad));
         }
+    }
+
+    #[test]
+    fn stopping_defers_hermes_pre_spawn_instead_of_needs_host_or_spawning() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let j = Job {
+            id: Uuid::new_v4().to_string(),
+            session: format!("local-{}", "ab".repeat(32)),
+            target: Target::Hermes,
+            codex_idle_only: false,
+            agy_model: None,
+            hermes: None,
+            cwd: home.clone(),
+            source: Source::Signal {
+                name: "hermes-stop".into(),
+            },
+            cursor: Cursor::default(),
+            delivery: None,
+            stop_after: None,
+            since: 0,
+            until: None,
+            lifetime: None,
+            phase: Phase::Dispatching,
+            emitted: true,
+            generation: 1,
+            worker: 1,
+            changed: 0,
+            attempts: 0,
+            retry: 0,
+            fault: None,
+            reader: None,
+            case: None,
+            runtime: Default::default(),
+        };
+
+        // Stopping immediately defers even when state.db is absent.
+        assert_eq!(send_with(&home, &j, || true)?, dispatch::Outcome::Defer);
+
+        // Stopping flipping true during pre-spawn setup also defers instead of NeedsHost.
+        let mut checks = 0u32;
+        let outcome = send_with(&home, &j, || {
+            checks += 1;
+            checks >= 2
+        })?;
+        assert_eq!(outcome, dispatch::Outcome::Defer);
+        assert_eq!(
+            send_with(&home, &j, || false)?,
+            dispatch::Outcome::State(Phase::NeedsHost)
+        );
+        Ok(())
     }
 }

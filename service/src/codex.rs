@@ -611,7 +611,14 @@ fn send_once(store: &Store, job: &Job, end: Instant, mode: Delivery) -> Result<A
             // not start a new model turn even if the first read succeeded.
             if job.in_app_browser() {
                 if job.verify_return().is_err() {
-                    return Ok(Attempt::Done(State(Phase::Failed)));
+                    return Ok(Attempt::Done(if listener::stopping() {
+                        Defer
+                    } else {
+                        State(Phase::Failed)
+                    }));
+                }
+                if listener::stopping() {
+                    return Ok(Attempt::Done(Defer));
                 }
                 if current_dispatch(store, job).is_err() {
                     return Ok(Attempt::Done(State(Phase::NeedsHost)));
@@ -621,7 +628,12 @@ fn send_once(store: &Store, job: &Job, end: Instant, mode: Delivery) -> Result<A
             tool_request(job)
         }
     };
-    // Once bytes may have crossed the pipe, never send a fallback request.
+    if listener::stopping() {
+        return Ok(Attempt::Done(Defer));
+    }
+    // Once bytes may have crossed the pipe, never send a fallback request
+    // or abort the in-flight turn on a graceful stop signal.
+    rpc.begin_submission();
     rpc.write(&request)?;
     if route == Route::Skill {
         let response = rpc.response(3)?;

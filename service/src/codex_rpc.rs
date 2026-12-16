@@ -26,6 +26,11 @@ pub(super) struct Rpc {
     output: BufReader<ChildStdout>,
     end: Instant,
     left: usize,
+    cancel_on_stop: bool,
+    #[cfg(test)]
+    stop_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(test)]
+    stop_pipe: Option<std::sync::Arc<std::os::unix::net::UnixStream>>,
 }
 
 impl Rpc {
@@ -52,6 +57,11 @@ impl Rpc {
             child,
             end: Instant::now() + Duration::from_secs(30),
             left: TOTAL,
+            cancel_on_stop: true,
+            #[cfg(test)]
+            stop_flag: None,
+            #[cfg(test)]
+            stop_pipe: None,
         };
         nonblocking(rpc.input.as_ref().context("missing Codex input")?)?;
         nonblocking(rpc.output.get_ref())?;
@@ -73,17 +83,57 @@ impl Rpc {
     pub fn allow_turn(&mut self, end: Instant) {
         self.end = end;
     }
+    /// Once committing submission bytes are about to be written, never abort
+    /// the in-flight turn on a graceful stop signal.
+    pub fn begin_submission(&mut self) {
+        self.cancel_on_stop = false;
+    }
+    fn stopping(&self) -> bool {
+        if !self.cancel_on_stop {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(flag) = &self.stop_flag {
+            return flag.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        listener::stopping()
+    }
+    fn register_stop(
+        &self,
+        ready: &Events,
+    ) -> Result<Option<std::sync::Arc<std::os::unix::net::UnixStream>>> {
+        if !self.cancel_on_stop {
+            return Ok(None);
+        }
+        ready.cancellation(libc::SIGTERM)?;
+        ready.cancellation(libc::SIGINT)?;
+        #[cfg(test)]
+        let stop_rx = self.stop_pipe.clone().or_else(listener::stop_signal);
+        #[cfg(not(test))]
+        let stop_rx = listener::stop_signal();
+        if let Some(ref rx) = stop_rx {
+            ready.readable(rx)?;
+        }
+        Ok(stop_rx)
+    }
     pub fn write(&mut self, data: &Value) -> Result<()> {
+        ensure!(!self.stopping(), "stopping");
         let mut bytes = serde_json::to_vec(data)?;
         ensure!(bytes.len() <= 16 * 1024, "oversized request");
         bytes.push(b'\n');
         self.end
             .checked_duration_since(Instant::now())
             .context("Codex deadline")?;
-        let input = self.input.as_mut().context("closed Codex input")?;
+        ensure!(self.input.is_some(), "closed Codex input");
         let mut written = 0;
         while written < bytes.len() {
-            match input.write(&bytes[written..]) {
+            ensure!(!self.stopping(), "stopping");
+            let result = self
+                .input
+                .as_mut()
+                .context("closed Codex input")?
+                .write(&bytes[written..]);
+            match result {
                 Ok(0) => bail!("closed Codex input"),
                 Ok(n) => written += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -93,8 +143,11 @@ impl Rpc {
                         .checked_duration_since(Instant::now())
                         .context("Codex deadline")?;
                     let ready = Events::new()?;
-                    ready.writable(input)?;
+                    let _stop = self.register_stop(&ready)?;
+                    ready.writable(self.input.as_ref().context("closed Codex input")?)?;
+                    ensure!(!self.stopping(), "stopping");
                     ensure!(ready.wait(time)?, "Codex deadline");
+                    ensure!(!self.stopping(), "stopping");
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -106,14 +159,18 @@ impl Rpc {
     fn frame(&mut self) -> Result<Value> {
         let mut line = Vec::new();
         loop {
+            ensure!(!self.stopping(), "stopping");
             let time = self
                 .end
                 .checked_duration_since(Instant::now())
                 .context("Codex deadline")?;
             if self.output.buffer().is_empty() {
                 let ready = Events::new()?;
+                let _stop = self.register_stop(&ready)?;
                 ready.readable(self.output.get_ref())?;
+                ensure!(!self.stopping(), "stopping");
                 ensure!(ready.wait(time)?, "Codex deadline");
+                ensure!(!self.stopping(), "stopping");
             }
             let buf = match self.output.fill_buf() {
                 Err(e)
@@ -221,6 +278,9 @@ mod tests {
             output: BufReader::new(output),
             end: Instant::now() + Duration::from_secs(3),
             left: TOTAL,
+            cancel_on_stop: true,
+            stop_flag: None,
+            stop_pipe: None,
         })
     }
 
@@ -266,6 +326,9 @@ mod tests {
             output: BufReader::new(output),
             end: Instant::now() + Duration::from_millis(120),
             left: TOTAL,
+            cancel_on_stop: true,
+            stop_flag: None,
+            stop_pipe: None,
         };
         let payload = json!({"id":1,"pad":"x".repeat(12 * 1024)});
         let mut timed_out = false;
@@ -319,6 +382,9 @@ mod tests {
             output: BufReader::new(sink_out),
             end: Instant::now() + Duration::from_secs(5),
             left: TOTAL,
+            cancel_on_stop: true,
+            stop_flag: None,
+            stop_pipe: None,
         };
         let frame = json!({"id":1,"pad":"y".repeat(12 * 1024)});
         let frame_len = serde_json::to_vec(&frame)?.len() + 1;
@@ -394,6 +460,9 @@ mod tests {
                     output: BufReader::new(output),
                     end: Instant::now() + Duration::from_secs(5),
                     left: TOTAL,
+                    cancel_on_stop: true,
+                    stop_flag: None,
+                    stop_pipe: None,
                 };
                 dropping_tx.send(())?;
                 drop(rpc);
@@ -431,6 +500,109 @@ mod tests {
                 started.elapsed()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pre_submission_rpc_cancels_promptly_while_post_submission_ignores_stop() -> Result<()> {
+        use std::os::unix::net::UnixStream;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        // Pre-submission frame() blocked on a slow app-server (30s deadline)
+        // must wake immediately when stop_flag + stop_pipe signal shutdown.
+        let mut peer = echo()?;
+        peer.end = Instant::now() + Duration::from_secs(30);
+        let flag = Arc::new(AtomicBool::new(false));
+        let (rx, tx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        peer.stop_flag = Some(flag.clone());
+        peer.stop_pipe = Some(Arc::new(rx));
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            flag.store(true, Ordering::Relaxed);
+            drop(tx);
+        });
+        let started = Instant::now();
+        let err = peer.read().unwrap_err();
+        trigger.join().unwrap();
+        assert_eq!(err.to_string(), "stopping");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "pre-submission Rpc::read hung on stop ({:?})",
+            started.elapsed()
+        );
+        drop(peer);
+
+        // Pre-submission write() blocked on a full nonblocking pipe must also
+        // wake immediately on stop instead of waiting for the 30s deadline.
+        let mut sleeper = Command::new("/bin/sleep")
+            .arg("10")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = sleeper.stdin.take().context("missing stdin")?;
+        let output = sleeper.stdout.take().context("missing stdout")?;
+        nonblocking(&input)?;
+        nonblocking(&output)?;
+        let flag = Arc::new(AtomicBool::new(false));
+        let (rx, tx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        let mut stuck = Rpc {
+            child: sleeper,
+            input: Some(input),
+            output: BufReader::new(output),
+            end: Instant::now() + Duration::from_secs(30),
+            left: TOTAL,
+            cancel_on_stop: true,
+            stop_flag: Some(flag.clone()),
+            stop_pipe: Some(Arc::new(rx)),
+        };
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            flag.store(true, Ordering::Relaxed);
+            drop(tx);
+        });
+        let payload = json!({"id":1,"pad":"z".repeat(12 * 1024)});
+        let started = Instant::now();
+        let mut cancelled = false;
+        for _ in 0..32 {
+            match stuck.write(&payload) {
+                Ok(()) => {}
+                Err(e) => {
+                    assert_eq!(e.to_string(), "stopping");
+                    cancelled = true;
+                    break;
+                }
+            }
+        }
+        trigger.join().unwrap();
+        assert!(
+            cancelled,
+            "pre-submission Rpc::write did not cancel on stop"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "pre-submission Rpc::write hung on stop ({:?})",
+            started.elapsed()
+        );
+        drop(stuck);
+
+        // Once begin_submission() is called, an already-set stop signal must
+        // NOT abort the in-flight turn response.
+        let mut committed = echo()?;
+        let flag = Arc::new(AtomicBool::new(true));
+        let (rx, tx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        drop(tx);
+        committed.stop_flag = Some(flag);
+        committed.stop_pipe = Some(Arc::new(rx));
+        committed.begin_submission();
+        committed.write(&json!({"id":3,"result":{"ok":true}}))?;
+        let reply = committed.response(3)?;
+        assert_eq!(reply["result"]["ok"], true);
         Ok(())
     }
 }

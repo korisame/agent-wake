@@ -267,6 +267,9 @@ pub(super) fn serve(store: Store) -> Result<()> {
         }
         let mut matches = Vec::new();
         for mut j in jobs {
+            if STOP.load(Ordering::Relaxed) {
+                break;
+            }
             let original = j.clone();
             let mut dispatch = false;
             let t = now();
@@ -291,9 +294,11 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 j.runtime.unfiltered = false;
                 j.fault = Some("original handoff reader lost, check the page".into());
             } else if j.runtime.boot != recovery::boot()? {
-                let _guard = store.lock("state.lock")?;
-                if store.get(&j.id).ok().as_ref() == Some(&original) {
-                    recovery::replace(&store, &j)?;
+                if !STOP.load(Ordering::Relaxed) {
+                    let _guard = store.lock("state.lock")?;
+                    if store.get(&j.id).ok().as_ref() == Some(&original) {
+                        recovery::replace(&store, &j)?;
+                    }
                 }
                 continue;
             } else if j.phase == Phase::NeedsHost {
@@ -317,18 +322,21 @@ pub(super) fn serve(store: Store) -> Result<()> {
                     continue;
                 }
                 if j.runtime.failures < 4 {
-                    let _guard = store.lock("state.lock")?;
-                    if store.get(&j.id).ok().as_ref() == Some(&original) {
-                        let failures = j.runtime.failures;
-                        recovery::reset(&mut j, recovery::boot()?);
-                        j.runtime.failures = failures + 1;
-                        if failures > 0 {
-                            j.retry = t + [0, 2, 10, 60][failures as usize];
+                    if !STOP.load(Ordering::Relaxed) {
+                        let _guard = store.lock("state.lock")?;
+                        if store.get(&j.id).ok().as_ref() == Some(&original) {
+                            let failures = j.runtime.failures;
+                            recovery::reset(&mut j, recovery::boot()?);
+                            j.runtime.failures = failures + 1;
+                            if failures > 0 {
+                                j.retry = t + [0, 2, 10, 60][failures as usize];
+                            }
+                            store.start(&mut j)?;
                         }
-                        store.start(&mut j)?;
                     }
                     continue;
                 }
+                j.worker = pid;
                 j.phase = Phase::NeedsHost;
                 j.reader = None;
                 j.runtime.birth = None;
@@ -470,10 +478,12 @@ pub(super) fn serve(store: Store) -> Result<()> {
             }
         }
     }
-    // Wake any parked pre-submission delivery workers immediately, then drain
-    // active workers/publishers briefly so in-flight turns can finish and drop
-    // their Codex app-server cleanly within the 12-second prepare-upgrade window.
+    // Wake any parked pre-submission delivery workers immediately, release
+    // service-held client leases, then drain active workers/publishers briefly
+    // so in-flight turns can finish and drop their Codex app-server cleanly
+    // within the 12-second prepare-upgrade window.
     stop_channel.notify();
+    leases.clear();
     let drain_until = Instant::now() + Duration::from_secs(10);
     while !workers.is_empty() || !publishers.is_empty() {
         let ev = Events::new()?;

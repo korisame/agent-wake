@@ -394,10 +394,8 @@ impl Reader {
             .spawn(move || {
                 let _ = observe(tx, sender, source, cursor, ttl);
             })?;
-        wake.set_read_timeout(Some(Duration::from_secs(12)))?;
-        wake.read_exact(&mut [0])?;
+        super::read_ready_byte(&mut wake, Duration::from_secs(12))?;
         let latest = values.try_recv()?;
-        wake.set_nonblocking(true)?;
         Ok(Self {
             wake,
             values,
