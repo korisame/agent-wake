@@ -13,6 +13,15 @@ extern "C" fn stop(_: i32) {
 pub(crate) fn stopping() -> bool {
     STOP.load(Ordering::Relaxed)
 }
+pub(crate) fn install_stop_handler() -> Result<()> {
+    STOP.store(false, Ordering::Relaxed);
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: valid signal number and C handler performing only an atomic store.
+        let previous = unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
+        ensure!(previous != libc::SIG_ERR, "cannot install stop handler");
+    }
+    Ok(())
+}
 pub(crate) fn stop_signal() -> Option<Arc<UnixStream>> {
     STOP_SIGNAL.lock().ok().and_then(|g| g.clone())
 }
@@ -89,13 +98,8 @@ fn should_defer_dispatch(stopping: bool, busy: &HashSet<String>, session: &str) 
 
 pub(super) fn serve(store: Store) -> Result<()> {
     let _owner = store.lock("service.lock")?;
-    STOP.store(false, Ordering::Relaxed);
     let mut stop_channel = StopChannel::open()?;
-    // SAFETY: this process starts single-threaded. The handler performs only an atomic store.
-    unsafe {
-        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
-    }
+    install_stop_handler()?;
     let pid = std::process::id();
     let mut settle = None::<Instant>;
     let mut candidates = artifact::Candidates::default();
@@ -295,6 +299,13 @@ pub(super) fn serve(store: Store) -> Result<()> {
             } else if j.phase == Phase::NeedsHost {
                 if let Some(x) = j.until {
                     wait = wait.min(x - t)
+                }
+                if j.worker != pid && !STOP.load(Ordering::Relaxed) {
+                    let _guard = store.lock("state.lock")?;
+                    if store.get(&j.id).ok().as_ref() == Some(&original) {
+                        j.worker = pid;
+                        store.save(&j)?;
+                    }
                 }
                 continue;
             } else if j.reader.is_some()

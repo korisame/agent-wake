@@ -727,3 +727,306 @@ printf '{"conversation_id":"%s","status":"SUCCESS","response":"OK"}\n' "$2"
     }
     Ok(())
 }
+
+#[test]
+fn host_events_exits_cleanly_on_sigterm_and_sigint() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    run(&home, &["list"])?;
+    let root = home.join("Library/Application Support/Agent Wake");
+    let pending = root.join("pending");
+    let target_file = home.join("watched-pending.txt");
+    let boot = agent_wake::process::boot()?;
+    let lock_path = root.join("state.lock");
+
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let lock = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&lock_path)?;
+        lock.lock()?;
+        let mut child = command(&home, &["host-events", &id]).spawn()?;
+        let pid = child.id();
+        let birth = agent_wake::process::birth(pid)?;
+        let watch = serde_json::json!({
+            "id": id,
+            "session": "",
+            "target": "wait",
+            "cwd": home,
+            "source": {"kind": "file", "path": target_file},
+            "cursor": {"position": 0, "binding": "", "stamp": "absent", "last": null},
+            "since": 0,
+            "until": null,
+            "phase": "starting",
+            "emitted": false,
+            "generation": 1,
+            "worker": 0,
+            "changed": 1,
+            "attempts": 0,
+            "retry": 0,
+            "fault": null,
+            "reader": pid,
+            "runtime": {"boot": boot, "birth": birth}
+        });
+        let path = pending.join(&id);
+        fs::write(&path, serde_json::to_vec(&watch)?)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        lock.unlock()?;
+        drop(lock);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = run(&home, &["show", &id])?;
+            if state["phase"] == "armed" {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "host-events never armed: {state}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Confirm host-events is parked idle in ev.wait before signalling it.
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            child.try_wait()?.is_none(),
+            "host-events exited unexpectedly while idle"
+        );
+
+        let stopped = Instant::now();
+        // SAFETY: positive PID of our own unreaped child.
+        assert_eq!(unsafe { libc::kill(pid as i32, sig) }, 0);
+        let status = child.wait()?;
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "host-events must exit cleanly on signal {sig}, got {status:?}"
+        );
+        assert!(
+            stopped.elapsed() < Duration::from_secs(3),
+            "host-events took too long to stop on signal {sig}: {:?}",
+            stopped.elapsed()
+        );
+        let after = run(&home, &["show", &id])?;
+        assert_eq!(after["phase"], "armed");
+        assert_eq!(after["emitted"], false);
+        assert!(after["fault"].is_null());
+        fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn host_events_defers_pre_submission_codex_delivery_on_sigterm() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    run(&home, &["list"])?;
+    let root = home.join("Library/Application Support/Agent Wake");
+    let pending = root.join("pending");
+    let docs = home.join("Documents");
+    fs::create_dir_all(&docs)?;
+
+    let bin = home.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    fs::write(&bin, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+
+    let session = uuid::Uuid::new_v4().to_string();
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let db = rusqlite::Connection::open(codex_dir.join("state_5.sqlite"))?;
+    db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER);")?;
+    db.execute("INSERT INTO threads VALUES(?1, 0)", [&session])?;
+    drop(db);
+
+    // Hold the original-thread writer gate externally so host-events parks
+    // pre-submission inside deliver() -> codex::send()'s retry wait loop.
+    let digest = hex::encode(Sha256::digest(session.as_bytes()));
+    let writer_lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("codex-writer-{digest}.lock")))?;
+    writer_lock.try_lock()?;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let boot = agent_wake::process::boot()?;
+    let state_lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("state.lock"))?;
+    state_lock.lock()?;
+    let mut child = command(&home, &["host-events", &id]).spawn()?;
+    let pid = child.id();
+    let birth = agent_wake::process::birth(pid)?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    let watch = serde_json::json!({
+        "id": id,
+        "session": session,
+        "target": "codex",
+        "codex_idle_only": true,
+        "cwd": docs,
+        "source": {"kind": "signal", "name": "host-events-sigterm-defer"},
+        "cursor": {"position": 0, "binding": "", "stamp": "", "last": null},
+        "since": 0,
+        "until": now_secs + 300,
+        "phase": "dispatching",
+        "emitted": true,
+        "generation": 1,
+        "worker": 1,
+        "changed": now_secs,
+        "attempts": 0,
+        "retry": 0,
+        "fault": null,
+        "reader": pid,
+        "runtime": {"boot": boot, "birth": birth}
+    });
+    let path = pending.join(&id);
+    fs::write(&path, serde_json::to_vec(&watch)?)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    state_lock.unlock()?;
+    drop(state_lock);
+
+    // Confirm host-events stays alive and parked inside codex::send().
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(
+        child.try_wait()?.is_none(),
+        "host-events exited unexpectedly before SIGTERM"
+    );
+    assert_eq!(run(&home, &["show", &id])?["phase"], "dispatching");
+
+    let stopped = Instant::now();
+    // SAFETY: positive PID of our own unreaped child.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    let status = child.wait()?;
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "host-events must defer and exit cleanly on SIGTERM, got {status:?}"
+    );
+    assert!(
+        stopped.elapsed() < Duration::from_secs(3),
+        "SIGTERM hung on parked host-events delivery ({:?})",
+        stopped.elapsed()
+    );
+    let deferred = run(&home, &["show", &id])?;
+    assert_eq!(deferred["phase"], "armed");
+    assert_eq!(deferred["emitted"], true);
+
+    // A subsequent listener must NOT mark the deferred watch Uncertain; it
+    // recovers a fresh host-events reader and re-enters dispatching.
+    let _svc = start(&home)?;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let new_reader = loop {
+        let state = run(&home, &["show", &id])?;
+        assert_ne!(
+            state["phase"], "uncertain",
+            "listener marked deferred host-events watch uncertain: {state}"
+        );
+        if state["phase"] == "dispatching"
+            && let Some(reader) = state["reader"].as_u64()
+            && reader != u64::from(pid)
+        {
+            break reader as u32;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "listener did not resume deferred watch: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    };
+
+    // Cancel cleanly and verify the replacement host-events reader exits too.
+    run(&home, &["cancel", &id, "--generation", "1"])?;
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    while agent_wake::process::birth(new_reader).is_ok() {
+        ensure!(
+            Instant::now() < exit_deadline,
+            "replacement host-events reader {new_reader} did not exit after cancel"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    writer_lock.unlock()?;
+    drop(writer_lock);
+    Ok(())
+}
+
+#[test]
+fn listener_adopts_worker_for_newly_needs_host_watch() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let (_svc, anchor) = support::first(&home, &["watch", "--target", "wait", "signal", "anchor"])?;
+    let listener_pid = anchor["worker"].as_u64().unwrap();
+    let root = home.join("Library/Application Support/Agent Wake");
+    let id = uuid::Uuid::new_v4().to_string();
+    let boot = agent_wake::process::boot()?;
+    let original_changed = 1_700_000_000i64;
+    let blocked = serde_json::json!({
+        "id": id,
+        "session": "",
+        "target": "wait",
+        "cwd": home,
+        "source": {"kind": "signal", "name": "blocked-needs-host"},
+        "cursor": {"position": 7, "binding": "", "stamp": "", "last": null},
+        "since": 0,
+        "until": null,
+        "phase": "needs_host",
+        "emitted": false,
+        "generation": 2,
+        "worker": 0,
+        "changed": original_changed,
+        "attempts": 0,
+        "retry": 0,
+        "fault": "client closed",
+        "reader": null,
+        "runtime": {"boot": boot}
+    });
+    let state_lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("state.lock"))?;
+    state_lock.lock()?;
+    let path = root.join("pending").join(&id);
+    fs::write(&path, serde_json::to_vec(&blocked)?)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    state_lock.unlock()?;
+    drop(state_lock);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = run(&home, &["show", &id])?;
+        if state["worker"] == listener_pid {
+            assert_eq!(state["phase"], "needs_host");
+            assert_eq!(state["changed"], original_changed);
+            assert_eq!(state["fault"], "client closed");
+            assert_eq!(state["generation"], 2);
+            assert_eq!(state["cursor"]["position"], 7);
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "listener did not adopt needs_host worker: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run(&home, &["cancel", &id, "--generation", "2"])?;
+    run(
+        &home,
+        &[
+            "cancel",
+            anchor["id"].as_str().unwrap(),
+            "--generation",
+            "1",
+        ],
+    )?;
+    Ok(())
+}

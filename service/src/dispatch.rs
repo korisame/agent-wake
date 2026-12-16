@@ -159,6 +159,9 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
     if let Some(model) = &job.agy_model {
         cmd.args(["--model", model]);
     }
+    if listener::stopping() {
+        return Ok(Outcome::Defer);
+    }
     let Ok(mut child) = cmd
         .stdin(Stdio::null())
         .stdout(stdout)

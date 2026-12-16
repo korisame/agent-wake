@@ -1610,3 +1610,87 @@ fn sigterm_during_background_outbox_publication_preserves_outbox() -> Result<()>
     checked(aw().args(["finish", &id, "--generation", "1"]))?;
     Ok(())
 }
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn sigterm_during_host_events_idle_only_wait_defers_cleanly() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..3 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(!body.contains("FIXTURE_SKILL_ONLY"));
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+
+    // arm_with registers inside home/Documents (protected folder), so delivery
+    // runs inside a detached host-events process (reader > 0).
+    let (id, mut service) = arm_with(&home, &tid, "host-events-sigterm", &["--codex-idle-only"])?;
+    let initial: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    let reader = initial["reader"]
+        .as_u64()
+        .context("expected detached host-events reader")? as u32;
+
+    // Hold the thread busy so host-events parks pre-submission in codex::send().
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let turn = desktop.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    wait_until(|| {
+        checked(aw().args(["show", &id]))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|w| w["phase"] == "dispatching")
+    })?;
+    thread::sleep(Duration::from_millis(600));
+
+    // Simulate logout/shutdown: SIGTERM both the listener and the detached
+    // host-events process. host-events must wake immediately and defer cleanly
+    // to armed+emitted instead of dying mid-dispatching (which causes uncertain).
+    let stopped = Instant::now();
+    // SAFETY: positive PIDs of our own test processes.
+    assert_eq!(
+        unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) },
+        0
+    );
+    ensure!(service.0.wait()?.success());
+    assert_eq!(unsafe { libc::kill(reader as i32, libc::SIGTERM) }, 0);
+    wait_until(|| agent_wake::process::birth(reader).is_err())?;
+    assert!(
+        stopped.elapsed() < Duration::from_secs(5),
+        "SIGTERM hung on detached host-events idle-only delivery ({:?})",
+        stopped.elapsed()
+    );
+    let deferred: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(deferred["phase"], "armed");
+    assert_eq!(deferred["emitted"], true);
+
+    // Restarting the listener spawns a fresh host-events reader and delivers
+    // cleanly once the thread becomes idle, never marking the watch uncertain.
+    let mut restarted = Running(aw().arg("serve").spawn()?);
+    reply(human)?;
+    desktop.completed(&turn)?;
+    drop(desktop);
+    reply(next(&format!("Agent Wake | {id} | 1."))?)?;
+    let done: Value =
+        serde_json::from_slice(&checked(aw().args(["await", &id, "--timeout", "15"]))?)?;
+    assert_eq!(done["state"], "resumed");
+    ensure!(restarted.0.wait()?.success());
+    model.join().unwrap()?;
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}

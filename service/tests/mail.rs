@@ -381,3 +381,105 @@ fn refuse_overflow_instead_of_skipping_unknown_arrivals() -> Result<()> {
     assert_eq!(c, before);
     Ok(())
 }
+
+/// Verify that SIGTERM on an idle Mail host-events process runs Drop for Lease
+/// and calls the configured mail-lifecycle.json release hook cleanly.
+#[test]
+#[ignore = "requires one open Mail process on macOS"]
+fn sigterm_releases_mail_host_events_lifecycle_lease() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+    use support::{command, run};
+
+    let d = tempfile::tempdir()?;
+    let h = d.path().canonicalize()?;
+    let _db = index(&h)?;
+    run(&h, &["list"])?;
+    let root = h.join("Library/Application Support/Agent Wake");
+    let body = b"import sys\nif len(sys.argv) == 8 and sys.argv[1:5] == ['--app', 'mail', 'begin', '--holder'] and sys.argv[6:] == ['--operation', 'read']:\n    open('acquired', 'w').close()\n    print('deadbeef')\nelif sys.argv[1:] == ['--app', 'mail', 'end', 'deadbeef']:\n    open('released', 'x').close()\nelse:\n    sys.exit(1)\n";
+    let script = h.join("mail-hook.py");
+    fs::write(&script, body)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o600))?;
+    let config = root.join("mail-lifecycle.json");
+    fs::write(
+        &config,
+        serde_json::to_vec(&serde_json::json!({
+            "script": script,
+            "sha256": hex::encode(Sha256::digest(body)),
+        }))?,
+    )?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+
+    let mut source = inbox();
+    source.normalize()?;
+    let cursor = source.snapshot(&h, None)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let boot = agent_wake::process::boot()?;
+    let state_lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("state.lock"))?;
+    state_lock.lock()?;
+    let mut child = command(&h, &["host-events", &id]).spawn()?;
+    let pid = child.id();
+    let birth = agent_wake::process::birth(pid)?;
+    let watch = serde_json::json!({
+        "id": id,
+        "session": "",
+        "target": "wait",
+        "cwd": h,
+        "source": source,
+        "cursor": cursor,
+        "since": 0,
+        "until": null,
+        "phase": "starting",
+        "emitted": false,
+        "generation": 1,
+        "worker": 0,
+        "changed": 1,
+        "attempts": 0,
+        "retry": 0,
+        "fault": null,
+        "reader": pid,
+        "runtime": {"boot": boot, "birth": birth}
+    });
+    let path = root.join("pending").join(&id);
+    fs::write(&path, serde_json::to_vec(&watch)?)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    state_lock.unlock()?;
+    drop(state_lock);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if h.join("acquired").is_file() && run(&h, &["show", &id])?["phase"] == "armed" {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Mail host-events did not acquire lease and arm"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(!h.join("released").exists());
+
+    let stopped = Instant::now();
+    // SAFETY: positive PID of our own unreaped child.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    let status = child.wait()?;
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "Mail host-events must exit cleanly on SIGTERM, got {status:?}"
+    );
+    assert!(
+        stopped.elapsed() < Duration::from_secs(5),
+        "Mail host-events took too long to stop ({:?})",
+        stopped.elapsed()
+    );
+    assert!(
+        h.join("released").is_file(),
+        "Drop for Lease did not release Mail lifecycle hook on SIGTERM"
+    );
+    assert_eq!(run(&h, &["show", &id])?["phase"], "armed");
+    Ok(())
+}

@@ -32,6 +32,15 @@ pub fn doctor(store: &Store, wait: Duration, service_only: bool) -> Result<()> {
         return Ok(());
     }
 }
+fn should_wait_recovery(healthy_prereqs: bool, launch_ok: bool, live: &[Job]) -> bool {
+    healthy_prereqs
+        && (!launch_ok
+            || live.iter().any(|j| {
+                j.phase != Phase::NeedsHost
+                    && (j.worker == 0 || matches!(j.phase, Phase::Starting | Phase::Retrying))
+            }))
+}
+
 fn snapshot(store: &Store) -> Result<(Value, bool)> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -123,16 +132,13 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         && !hooks.contains(&"invalid")
         && invalid + quarantine == 0;
     let ok = service_ready && attention + unattended + reports.unwrap_or(1) == 0;
-    let recovering = registered
+    let healthy_prereqs = registered
         && !hooks.contains(&"invalid")
         && quarantine == 0
+        && codex_delivery.is_some()
         && reports.is_some()
-        && deferred.is_some()
-        && !live.iter().any(|j| j.phase == Phase::NeedsHost)
-        && (!launch_ok
-            || live
-                .iter()
-                .any(|j| j.worker == 0 || matches!(j.phase, Phase::Starting | Phase::Retrying)));
+        && deferred.is_some();
+    let recovering = should_wait_recovery(healthy_prereqs, launch_ok, &live);
     let report = serde_json::json!({
         "version":env!("CARGO_PKG_VERSION"), "ok":ok, "service_ready":service_ready,"current_login":launch_ok,
         "restored":live.iter().filter(|j|j.runtime.restored>0).count(),
@@ -265,5 +271,98 @@ mod tests {
             assert_eq!(orphan["service_ready"], false);
         }
         Ok(())
+    }
+
+    #[test]
+    fn needs_host_does_not_block_recovery_wait_or_stall_once_settled() {
+        let make = |phase: Phase, worker: u32| Job {
+            id: Uuid::new_v4().to_string(),
+            session: String::new(),
+            target: Target::Wait,
+            codex_idle_only: false,
+            agy_model: None,
+            hermes: None,
+            cwd: PathBuf::from("/"),
+            source: Source::Signal {
+                name: "health-test".into(),
+            },
+            cursor: Cursor::default(),
+            delivery: None,
+            stop_after: None,
+            since: 0,
+            until: None,
+            lifetime: None,
+            phase,
+            emitted: false,
+            generation: 1,
+            worker,
+            changed: 0,
+            attempts: 0,
+            retry: 0,
+            fault: None,
+            reader: None,
+            case: None,
+            runtime: Default::default(),
+        };
+
+        let needs_host_adopted = make(Phase::NeedsHost, 42);
+        let armed = make(Phase::Armed, 42);
+        let starting = make(Phase::Starting, 42);
+        let retrying = make(Phase::Retrying, 42);
+        let unassigned = make(Phase::Armed, 0);
+
+        // Pre-existing NeedsHost watches must not prevent doctor --wait from
+        // waiting while !launch_ok after startup or upgrade-live.
+        assert!(should_wait_recovery(
+            true,
+            false,
+            std::slice::from_ref(&needs_host_adopted),
+        ));
+        assert!(should_wait_recovery(
+            true,
+            false,
+            &[needs_host_adopted.clone(), armed.clone()],
+        ));
+
+        // Once launch_ok is true and all non-NeedsHost watches have settled,
+        // stop waiting immediately even when NeedsHost watches remain.
+        assert!(!should_wait_recovery(
+            true,
+            true,
+            std::slice::from_ref(&needs_host_adopted),
+        ));
+        assert!(!should_wait_recovery(
+            true,
+            true,
+            &[needs_host_adopted.clone(), armed.clone()],
+        ));
+
+        // Active non-NeedsHost watches still settling must keep waiting even
+        // alongside NeedsHost watches.
+        assert!(should_wait_recovery(
+            true,
+            true,
+            &[needs_host_adopted.clone(), starting],
+        ));
+        assert!(should_wait_recovery(
+            true,
+            true,
+            &[needs_host_adopted.clone(), retrying],
+        ));
+        assert!(should_wait_recovery(
+            true,
+            true,
+            &[needs_host_adopted.clone(), unassigned],
+        ));
+
+        // A NeedsHost watch itself does not keep waiting via the per-job check
+        // once launch_ok is true, and invalid prereqs never wait.
+        let needs_host_zero = make(Phase::NeedsHost, 0);
+        assert!(!should_wait_recovery(true, true, &[needs_host_zero]));
+        assert!(!should_wait_recovery(
+            false,
+            false,
+            &[needs_host_adopted, armed],
+        ));
     }
 }

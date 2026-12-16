@@ -9,7 +9,10 @@ fn accept_within(listener: &UnixListener, timeout: Duration) -> Result<UnixStrea
     let accept_deadline = Instant::now() + timeout;
     loop {
         let ev = Events::new()?;
+        ev.cancellation(libc::SIGTERM)?;
+        ev.cancellation(libc::SIGINT)?;
         ev.readable(listener)?;
+        ensure!(!listener::stopping(), "stopping");
         match listener.accept() {
             Ok((stream, _)) => return Ok(stream),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,

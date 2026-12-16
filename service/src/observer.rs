@@ -12,8 +12,28 @@ pub(super) fn counter_backoff(attempt: usize, elapsed: Duration) -> Option<i64> 
     }
 }
 
+fn defer_on_stop(store: &Store, id: &str, pid: u32, birth: u64) -> Result<()> {
+    let _guard = store.lock("state.lock")?;
+    let Ok(mut j) = store.get(id) else {
+        return Ok(());
+    };
+    if j.phase == Phase::Dispatching
+        && j.reader == Some(pid)
+        && j.runtime.boot == recovery::boot()?
+        && j.runtime.birth == Some(birth)
+    {
+        j.emitted = true;
+        j.phase = Phase::Armed;
+        j.changed = now();
+        store.save(&j)?;
+    }
+    Ok(())
+}
+
 pub(super) fn host_events(store: Store, id: String) -> Result<()> {
+    listener::install_stop_handler()?;
     let pid = std::process::id();
+    let birth = recovery::birth(pid)?;
     let mut candidates = artifact::Candidates::default();
     let mut lease = None;
     let mut bridge: Option<bridge::Peer> = None;
@@ -25,39 +45,47 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
     let mut badge: Option<return_ui::badge::Reader> = None;
     loop {
         let mut ev = Events::new()?;
+        ev.cancellation(libc::SIGTERM)?;
+        ev.cancellation(libc::SIGINT)?;
         let mut j = match store.observed(&id, &mut ev) {
             Ok(job) => job,
             Err(_)
                 if !store.path(&id, true).try_exists()?
                     && !store.path(&id, false).try_exists()? =>
             {
-                return Ok(());
+                break;
             }
             Err(error) => return Err(error),
         };
         if j.reader != Some(pid)
             || j.runtime.boot != recovery::boot()?
-            || j.runtime.birth != Some(recovery::birth(pid)?)
+            || j.runtime.birth != Some(birth)
             || j.phase == Phase::NeedsHost
         {
-            return Ok(());
+            break;
         }
         if j.phase == Phase::Dispatching {
             bridge = None;
             badge = None;
             pinned = None;
             deliver(&store, j)?;
+            if listener::stopping() {
+                break;
+            }
             continue;
         }
+        if listener::stopping() {
+            break;
+        }
         if !j.phase.active() && j.stop_after == Some(j.generation) {
-            return Ok(());
+            break;
         }
         let before = j.clone();
         candidates.begin(std::slice::from_ref(&j));
         let time = now();
         let until = j.until.unwrap_or(time + 86400 * 30);
         if time >= until {
-            return Ok(());
+            break;
         }
         // A resumed CLI can ask the original authorized reader to continue.
         // While the event is being evaluated, watch only the control files.
@@ -70,16 +98,22 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 if j.awaiting_review() {
                     notify_issue();
                 }
-                return Ok(());
+                break;
             }
             ev.wait(Duration::from_secs(remaining as u64))?;
+            if listener::stopping() {
+                break;
+            }
             continue;
         }
         if j.emitted || !j.phase.active() {
-            return Ok(());
+            break;
         }
         if j.retry > time {
             ev.wait(Duration::from_secs((j.retry.min(until) - time) as u64))?;
+            if listener::stopping() {
+                break;
+            }
             continue;
         }
 
@@ -176,6 +210,7 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 j.retry = 0;
                 j.fault = None;
             }
+            Err(_) if listener::stopping() => break,
             Err(_) if j.source.counter_pid().is_some() => {
                 // A busy browser can interrupt AX IPC during a window change.
                 // Rebind *only* to the saved pin and keep the last stable count.
@@ -287,7 +322,10 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
             {
                 notify_issue();
             }
-            return Ok(());
+            break;
+        }
+        if listener::stopping() {
+            break;
         }
         if j.emitted || before.generation != j.generation {
             badge = None;
@@ -304,8 +342,19 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
             duration = duration.min(Duration::from_millis(100));
         }
         settle = ev.wait(candidates.timeout(duration))?;
+        if listener::stopping() {
+            break;
+        }
         if settle && sqlite {
             std::thread::sleep(Duration::from_millis(12));
         }
     }
+    drop(bridge);
+    drop(badge);
+    drop(pinned);
+    drop(lease);
+    if listener::stopping() {
+        defer_on_stop(&store, &id, pid, birth)?;
+    }
+    Ok(())
 }

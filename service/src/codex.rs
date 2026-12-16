@@ -442,6 +442,8 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
         // listener requests a graceful shutdown.
         loop {
             let mut changes = Events::new()?;
+            changes.cancellation(libc::SIGTERM)?;
+            changes.cancellation(libc::SIGINT)?;
             let stop_rx = listener::stop_signal();
             if let Some(ref rx) = stop_rx {
                 changes.readable(rx)?;
@@ -463,6 +465,9 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
             }
             if !changes.wait(wait)? {
                 break;
+            }
+            if listener::stopping() {
+                return Ok(Defer);
             }
         }
     }

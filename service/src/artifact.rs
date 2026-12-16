@@ -39,7 +39,8 @@ impl Candidates {
             &j.source,
             &mut j.cursor,
             || {
-                Ok(j.until.is_some_and(|t| t <= super::now())
+                Ok(listener::stopping()
+                    || j.until.is_some_and(|t| t <= super::now())
                     || !store.path(&j.id, true).try_exists()?)
             },
         )

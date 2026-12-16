@@ -766,18 +766,18 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
     }
     use dispatch::Outcome;
     let handoff = matches!(j.source, Source::Handoff(_));
-    let stale = handoff && j.verify_return().is_err();
-    if handoff {
+    let stale = !listener::stopping() && handoff && j.verify_return().is_err();
+    if !listener::stopping() && handoff {
         // AX IPC can take time. Honor a cancellation during the fresh read.
         let _guard = s.lock("state.lock")?;
         if s.get(&j.id).ok().as_ref() != Some(&j) {
             return Ok(());
         }
     }
-    let outcome = if stale {
-        Outcome::State(Phase::Failed)
-    } else if listener::stopping() {
+    let outcome = if listener::stopping() {
         Outcome::Defer
+    } else if stale {
+        Outcome::State(Phase::Failed)
     } else {
         dispatch::send(&s.home, &j).unwrap_or(Outcome::State(Phase::Uncertain))
     };
