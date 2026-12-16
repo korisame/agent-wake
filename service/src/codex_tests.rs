@@ -268,3 +268,71 @@ fn absent_legacy_or_writable_skill_cannot_start_a_chat() -> Result<()> {
     assert!(skill_path(tmp.path()).is_err());
     Ok(())
 }
+
+#[test]
+fn expired_turn_budget_returns_needs_host_without_opening_codex() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let store = Store::new(home.clone())?;
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let bin = home.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap())?;
+    let marker = home.join("codex-invoked");
+    fs::write(
+        &bin,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    let db = rusqlite::Connection::open(codex_dir.join("state_5.sqlite"))?;
+    db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER);")?;
+    let mut watch = job();
+    watch.cwd = home.clone();
+    db.execute("INSERT INTO threads VALUES(?1, 0)", [&watch.session])?;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    let expired = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        send_once(&store, &watch, expired, Delivery::Background)?,
+        Some(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+    watch.codex_idle_only = true;
+    {
+        let _guard = store.lock("state.lock")?;
+        store.save(&watch)?;
+    }
+    assert_eq!(
+        send_once(&store, &watch, expired, Delivery::Direct)?,
+        Some(dispatch::Outcome::State(Phase::NeedsHost))
+    );
+    assert!(
+        !marker.exists(),
+        "Codex CLI should not be spawned after turn budget expired"
+    );
+    Ok(())
+}
+
+#[test]
+fn rearm_clears_stale_unfiltered_and_birth_metadata() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let store = Store::new(home.clone())?;
+    let mut watch = job();
+    watch.cwd = home;
+    watch.phase = Phase::Failed;
+    watch.reader = Some(std::process::id());
+    watch.runtime.boot = recovery::boot()?.to_owned();
+    watch.runtime.birth = Some(recovery::birth(std::process::id())?);
+    watch.runtime.bridge = true;
+    watch.runtime.unfiltered = true;
+    let _guard = store.lock("state.lock")?;
+    store.save(&watch)?;
+    store.rearm(&mut watch)?;
+    assert!(watch.reader.is_none());
+    assert!(watch.runtime.birth.is_none());
+    assert!(!watch.runtime.bridge);
+    assert!(!watch.runtime.unfiltered);
+    Ok(())
+}

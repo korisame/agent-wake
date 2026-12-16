@@ -679,12 +679,14 @@ fn lock_held_on_a_later_skill_rolls_back_the_batch() -> Result<()> {
     lock.try_lock()?;
     fail(h, &["codex", "apply"])?;
     assert_eq!([fs::read(&a)?, fs::read(&z)?], original);
+    lock.unlock()?;
     drop(lock);
     assert_eq!(ok(h, &["codex", "apply"])?["modified"], 2);
     let lock = fs::File::open(&z)?;
     lock.try_lock()?;
     fail(h, &["codex", "remove"])?;
     assert_eq!(ok(h, &["codex", "check"])?["summary"]["linked"], 2);
+    lock.unlock()?;
     drop(lock);
     ok(h, &["codex", "remove"])?;
     assert_eq!([fs::read(&a)?, fs::read(&z)?], original);

@@ -1069,6 +1069,7 @@ fn background_publication_wakes_promptly_after_long_busy_turn() -> Result<()> {
     let held = fs::File::open(&ticket_path)?;
     held.try_lock()?;
     assert!(!aw().arg("prepare-upgrade").output()?.status.success());
+    held.unlock()?;
     drop(held);
 
     let freed = Instant::now();
@@ -1086,5 +1087,282 @@ fn background_publication_wakes_promptly_after_long_busy_turn() -> Result<()> {
     model.join().unwrap()?;
     assert_eq!(fs::read_dir(&outbox)?.count(), 0);
     checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn sigterm_during_idle_only_wait_defers_cleanly_without_uncertain() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..3 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(!body.contains("FIXTURE_SKILL_ONLY"));
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    // Register in non-protected home so the watch runs in a listener worker
+    // thread (reader == null) rather than a detached host-events process.
+    let until = (std::time::UNIX_EPOCH.elapsed()?.as_secs() + 65).to_string();
+    let watch_child = aw()
+        .current_dir(&home)
+        .args([
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &tid,
+            "--until",
+            &until,
+            "--codex-idle-only",
+            "signal",
+            "sigterm-defer",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    wait_until(|| {
+        fs::read_dir(home.join("Library/Application Support/Agent Wake/pending"))
+            .is_ok_and(|d| d.count() == 1)
+    })?;
+    let mut service = Running(aw().arg("serve").spawn()?);
+    let watch_out = watch_child.wait_with_output()?;
+    ensure!(watch_out.status.success(), "could not register signal");
+    let info: Value = serde_json::from_slice(&watch_out.stdout)?;
+    assert!(info["reader"].is_null());
+    let id = info["id"].as_str().context("missing watch id")?.to_owned();
+
+    // Hold the thread busy so the worker parks in codex::send's retry loop.
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let turn = desktop.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    wait_until(|| {
+        checked(aw().args(["show", &id]))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|w| w["phase"] == "dispatching")
+    })?;
+    thread::sleep(Duration::from_millis(600));
+
+    // Graceful SIGTERM must wake the parked worker immediately, defer the
+    // unsent watch back to armed (not uncertain), and exit well under 10s.
+    let stopped = Instant::now();
+    // SAFETY: positive PID of our own unreaped child.
+    assert_eq!(
+        unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) },
+        0
+    );
+    ensure!(service.0.wait()?.success());
+    assert!(
+        stopped.elapsed() < Duration::from_secs(4),
+        "SIGTERM hung waiting on parked idle-only worker ({:?})",
+        stopped.elapsed()
+    );
+    let deferred: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(deferred["phase"], "armed");
+    assert_eq!(deferred["emitted"], true);
+
+    // Restarting the listener resumes waiting and delivers once the thread frees.
+    let mut restarted = Running(aw().arg("serve").spawn()?);
+    reply(human)?;
+    desktop.completed(&turn)?;
+    drop(desktop);
+    reply(next(&format!("Agent Wake | {id} | 1."))?)?;
+    let done: Value =
+        serde_json::from_slice(&checked(aw().args(["await", &id, "--timeout", "15"]))?)?;
+    assert_eq!(done["state"], "resumed");
+    ensure!(restarted.0.wait()?.success());
+    model.join().unwrap()?;
+    checked(aw().args(["finish", &id, "--generation", "1"]))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn idle_only_direct_delivery_respects_user_draft_and_wakes_promptly() -> Result<()> {
+    use serde_json::json;
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..4 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(!body.contains("FIXTURE_SKILL_ONLY"));
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    let (id, mut service) = arm_with(&home, &tid, "draft-and-wake", &["--codex-idle-only"])?;
+
+    // Phase 1: Queue a user draft while the thread is idle. Idle-only direct
+    // delivery must check the queue BEFORE calling thread/resume so it neither
+    // steals the writer nor triggers Codex to drain the user's draft.
+    let mut writer = Desktop::open(&home, &cli)?;
+    let input = json!([{"type":"text","text":"USER_DRAFT","text_elements":[]}]);
+    let added = writer.call(
+        "thread/queue/add",
+        json!({"threadId": tid, "clientUserMessageId": "idle-draft", "input": input}),
+    )?;
+    let draft_id = added["queuedSubmission"]["id"]
+        .as_str()
+        .context("missing draft id")?
+        .to_owned();
+    checked(aw().args(["emit", &id, "--generation", "1"]))?;
+    thread::sleep(Duration::from_secs(3));
+    assert!(
+        receive.try_recv().is_err(),
+        "idle-only delivery triggered the model while a user draft was queued"
+    );
+    let pending = writer.call("thread/queue/list", json!({"threadId": tid}))?;
+    assert_eq!(pending["data"].as_array().unwrap().len(), 1);
+    let stored: Value = serde_json::from_slice(&checked(aw().args(["show", &id]))?)?;
+    assert_eq!(stored["phase"], "dispatching");
+
+    // Discard the draft: generation 1 now delivers cleanly.
+    writer.call(
+        "thread/queue/delete",
+        json!({"threadId": tid, "queuedSubmissionId": draft_id}),
+    )?;
+    reply(next(&format!("Agent Wake | {id} | 1."))?)?;
+    let gen1: Value =
+        serde_json::from_slice(&checked(aw().args(["await", &id, "--timeout", "15"]))?)?;
+    assert_eq!(gen1["state"], "resumed");
+    ensure!(service.0.wait()?.success());
+
+    // Phase 2: Rearm generation 2, hold a busy turn past initial backoff
+    // (2s + 4s = 6s -> next timer >= 8s), then complete the turn and confirm
+    // direct idle-only delivery wakes promptly via rollout turn observation.
+    let rearm = aw()
+        .args(["rearm", &id, "--generation", "1"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    wait_until(|| {
+        home.join("Library/Application Support/Agent Wake/pending")
+            .join(&id)
+            .exists()
+    })?;
+    let mut service = Running(aw().arg("serve").spawn()?);
+    ensure!(rearm.wait_with_output()?.status.success());
+
+    let turn = writer.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+    checked(aw().args(["emit", &id, "--generation", "2"]))?;
+    thread::sleep(Duration::from_secs(7));
+    assert!(receive.try_recv().is_err());
+
+    let freed = Instant::now();
+    reply(human)?;
+    writer.completed(&turn)?;
+    drop(writer);
+    reply(next(&format!("Agent Wake | {id} | 2."))?)?;
+    assert!(
+        freed.elapsed() < Duration::from_secs(5),
+        "idle-only direct wake did not wake promptly on turn completion ({:?})",
+        freed.elapsed()
+    );
+    let gen2: Value =
+        serde_json::from_slice(&checked(aw().args(["await", &id, "--timeout", "15"]))?)?;
+    assert_eq!(gen2["state"], "resumed");
+    ensure!(service.0.wait()?.success());
+    model.join().unwrap()?;
+    checked(aw().args(["finish", &id, "--generation", "2"]))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn background_publication_delivers_multiple_queued_reports_in_order() -> Result<()> {
+    let (_tmp, home, cli, listener) = fixture()?;
+    let (send, receive) = mpsc::channel();
+    let model = thread::spawn(move || -> Result<()> {
+        for _ in 0..6 {
+            let (stream, _) = listener.accept()?;
+            send.send((request(&stream)?, stream))?;
+        }
+        Ok(())
+    });
+    let next = |expected: &str| -> Result<TcpStream> {
+        let (body, stream) = receive.recv_timeout(Duration::from_secs(12))?;
+        ensure!(body.contains(expected), "missing {expected}");
+        ensure!(!body.contains("FIXTURE_SKILL_ONLY"));
+        Ok(stream)
+    };
+    let seed_thread = thread::spawn({
+        let (home, cli) = (home.clone(), cli.clone());
+        move || seed(&home, &cli)
+    });
+    reply(next("LOCAL_SEED")?)?;
+    let tid = seed_thread.join().unwrap()?;
+    let aw = || command(&home, Path::new(AW));
+    checked(aw().args(["codex-delivery", "background"]))?;
+    let (id1, mut service) = arm_with(&home, &tid, "multi-one", &["--codex-idle-only"])?;
+    let until = (std::time::UNIX_EPOCH.elapsed()?.as_secs() + 65).to_string();
+    let w2: Value =
+        serde_json::from_slice(&checked(aw().current_dir(home.join("Documents")).args([
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &tid,
+            "--until",
+            &until,
+            "--codex-idle-only",
+            "signal",
+            "multi-two",
+        ]))?)?;
+    let id2 = w2["id"].as_str().context("missing watch 2")?.to_owned();
+
+    let mut desktop = Desktop::open(&home, &cli)?;
+    let turn = desktop.start(&tid)?;
+    let human = next("HUMAN_INPUT")?;
+
+    checked(aw().args(["emit", &id1, "--generation", "1"]))?;
+    respond(next(&format!("Agent Wake | {id1} | 1."))?, "FIRST_REPORT")?;
+    let outbox = home.join("Library/Application Support/Agent Wake/codex-outbox");
+    wait_until(|| fs::read_dir(&outbox).is_ok_and(|d| d.count() == 1))?;
+
+    checked(aw().args(["emit", &id2, "--generation", "1"]))?;
+    respond(next(&format!("Agent Wake | {id2} | 1."))?, "SECOND_REPORT")?;
+    wait_until(|| fs::read_dir(&outbox).is_ok_and(|d| d.count() == 2))?;
+
+    reply(human)?;
+    desktop.completed(&turn)?;
+    drop(desktop);
+    respond(next("FIRST_REPORT")?, "FIRST_REPORT")?;
+    respond(next("SECOND_REPORT")?, "SECOND_REPORT")?;
+    ensure!(service.0.wait()?.success());
+    model.join().unwrap()?;
+    assert_eq!(fs::read_dir(&outbox)?.count(), 0);
+    assert!(
+        !fs::read_dir(home.join("Library/Application Support/Agent Wake"))?
+            .any(|r| r.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("codex-result-")))
+    );
+    checked(aw().args(["finish", &id1, "--generation", "1"]))?;
+    checked(aw().args(["finish", &id2, "--generation", "1"]))?;
     Ok(())
 }

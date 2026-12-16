@@ -130,7 +130,10 @@ impl Lease {
             pid: 0,
             birth: 0,
         };
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() }.to_string();
         let mut pg = Command::new("/usr/bin/pgrep");
+        pg.args(["-u", &uid]);
         match app {
             App::Beeper => pg.args([
                 "-fx",

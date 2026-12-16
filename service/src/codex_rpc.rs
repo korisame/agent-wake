@@ -74,6 +74,9 @@ impl Rpc {
         let mut bytes = serde_json::to_vec(data)?;
         ensure!(bytes.len() <= 16 * 1024, "oversized request");
         bytes.push(b'\n');
+        self.end
+            .checked_duration_since(Instant::now())
+            .context("Codex deadline")?;
         let input = self.input.as_mut().context("closed Codex input")?;
         let mut written = 0;
         while written < bytes.len() {
@@ -138,7 +141,7 @@ impl Rpc {
     pub fn read(&mut self) -> Result<Value> {
         loop {
             let v = self.frame()?;
-            if v.get("method").is_none() || v.get("id").is_none() {
+            if !v["method"].is_string() || v["id"].is_null() {
                 return Ok(v);
             }
             // Never authorize requests on behalf of the user. Match only
@@ -301,6 +304,34 @@ mod tests {
         peer.input.take();
         assert_eq!(reader.join().unwrap()?, frame_len * 10);
         let _ = sink.wait();
+        Ok(())
+    }
+
+    #[test]
+    fn write_refuses_expired_deadline_without_sending_bytes() -> Result<()> {
+        let mut peer = echo()?;
+        peer.end = Instant::now() - Duration::from_secs(1);
+        let err = peer
+            .write(&json!({"id":1,"method":"turn/start"}))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Codex deadline");
+        peer.input.take();
+        peer.end = Instant::now() + Duration::from_secs(2);
+        let read_err = peer.read().unwrap_err();
+        assert_eq!(read_err.to_string(), "Codex stream closed");
+        Ok(())
+    }
+
+    #[test]
+    fn read_handles_explicit_null_id_and_method_fields() -> Result<()> {
+        let mut peer = echo()?;
+        peer.write(&json!({"method":"item/updated","id":null,"params":{}}))?;
+        let note = peer.read()?;
+        assert_eq!(note["method"], "item/updated");
+        assert!(note["id"].is_null());
+        peer.write(&json!({"id":3,"method":null,"result":{"ok":true}}))?;
+        let resp = peer.response(3)?;
+        assert_eq!(resp["result"]["ok"], true);
         Ok(())
     }
 }

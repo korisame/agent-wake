@@ -205,3 +205,46 @@ fn a_two_stage_incoming_row_matches_only_after_the_peer_is_known() -> Result<()>
     ensure!(!check(h, &mut reopened)?);
     Ok(())
 }
+
+#[test]
+fn listen_ready_drains_over_128_unmatched_rows_before_blocking() -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let db = seed(h, false)?;
+    // Seed 140 non-matching (outgoing) rows after row 1, then verify listen
+    // --ready --after 1 drains them before reporting listening and matches
+    // immediately on a subsequent inbound message.
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<140)
+         INSERT INTO ZWAMESSAGE(ZSTANZAID,ZISFROMME) SELECT 'out-'||i, 1 FROM n;",
+    )?;
+    let mut child = command(
+        h,
+        &[
+            "listen",
+            "--ready",
+            "--after",
+            "1",
+            "--timeout",
+            "6",
+            "whatsapp",
+            "--phone",
+            PHONE,
+        ],
+    )
+    .stdout(Stdio::piped())
+    .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let ready: serde_json::Value = serde_json::from_str(&lines.next().unwrap()?)?;
+    assert_eq!(ready["state"], "listening");
+    let start = std::time::Instant::now();
+    db.execute_batch("INSERT INTO ZWAMESSAGE(ZSTANZAID,ZISFROMME) VALUES('inbound-after-140',0);")?;
+    let matched: serde_json::Value = serde_json::from_str(&lines.next().unwrap()?)?;
+    assert_eq!(matched["state"], "matched");
+    assert_eq!(matched["matches"], 1);
+    assert!(child.wait()?.success());
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    Ok(())
+}

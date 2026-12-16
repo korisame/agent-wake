@@ -216,6 +216,7 @@ fn save_chat(home: &Path, id: &str, phase: &str) -> Result<()> {
             fs::remove_file(pending)?;
         }
     }
+    guard.unlock()?;
     Ok(())
 }
 
@@ -374,10 +375,48 @@ fn foreground_does_not_follow_a_replacement_generation() -> Result<()> {
         let file = tempfile::NamedTempFile::new_in(&root)?;
         serde_json::to_writer(file.as_file(), &job)?;
         file.persist(&path)?;
+        guard.unlock()?;
     }
     let out = child.wait_with_output()?;
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("generation"));
     assert_eq!(run(h, &["show", CHAT])?["generation"], 3);
+    Ok(())
+}
+
+#[test]
+fn foreground_drains_over_128_unmatched_and_paged_rows_without_waiting() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    let db = index(h)?;
+    // Insert >128 unrelated rows followed by a fresh request match so paging
+    // and cursor advancement must drain immediately without blocking on --wait.
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<150)
+         INSERT INTO mx_room_messages(roomID,eventID) SELECT 'other', 'unmatched-'||i FROM n;
+         INSERT INTO mx_room_messages(roomID,eventID) VALUES ('initial', 'fresh-after-page');",
+    )?;
+    let start = std::time::Instant::now();
+    let report = run(
+        h,
+        &[
+            "beeper-requests",
+            "--account",
+            "example",
+            "--after",
+            "2",
+            "--wait",
+            "8",
+        ],
+    )?;
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "foreground wait did not drain immediately ({:?})",
+        start.elapsed()
+    );
+    assert_eq!(
+        report["matches"],
+        json!([{"message_id": 153, "chat_id": 1}])
+    );
     Ok(())
 }

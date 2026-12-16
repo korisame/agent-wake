@@ -232,18 +232,18 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
             report(&source, "matched", &cursor, include_path)?;
             return Ok(true);
         }
-        if ready {
-            report(&source, "listening", &cursor, false)?;
-            ready = false;
-        }
         // A full page of duplicates can advance the cursor without matching.
-        // Drain subsequent pages before blocking on the next filesystem event.
+        // Drain subsequent pages before reporting ready or blocking on kqueue.
         if source.messages()
             && (cursor.position > prev_position
                 || cursor.awaiting_labels.len() < prev_labels
                 || cursor.requests != prev_requests)
         {
             continue;
+        }
+        if ready {
+            report(&source, "listening", &cursor, false)?;
+            ready = false;
         }
         let mut limit = deadline.saturating_duration_since(Instant::now());
         if let Source::MailSet(filter) = &source

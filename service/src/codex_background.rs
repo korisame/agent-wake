@@ -127,6 +127,12 @@ fn run(
 }
 
 pub(super) fn send(store: &Store, job: &Job, end: Instant, mode: Delivery) -> Result<Outcome> {
+    if !has_turn_budget(end) {
+        return Ok(State(Phase::NeedsHost));
+    }
+    if listener::stopping() {
+        return Ok(Outcome::Defer);
+    }
     let prepare = || -> Result<(Rpc, String)> {
         let mut rpc = Rpc::open(&store.home, &job.cwd)?;
         let child = fork(&mut rpc, job)?;
@@ -142,6 +148,12 @@ pub(super) fn send(store: &Store, job: &Job, end: Instant, mode: Delivery) -> Re
     }
     if job.until.is_some_and(|until| until <= now()) {
         return Ok(State(Phase::Expired));
+    }
+    if listener::stopping() {
+        return Ok(Outcome::Defer);
+    }
+    if !has_turn_budget(end) {
+        return Ok(State(Phase::NeedsHost));
     }
     if let Some(answer) = run(store, job, rpc, &child, end)? {
         publish(store, job, &answer, mode)?;
@@ -470,6 +482,9 @@ fn post(store: &Store, queued: &QueuedReport, report: &Report, left: Duration) -
     }
     if Instant::now() >= deadline {
         return Ok(Post::Review);
+    }
+    if listener::stopping() {
+        return Ok(Post::Retry);
     }
     let local = promote(store, &queued.id)?;
     rpc.allow_turn(Instant::now() + Duration::from_secs(120));

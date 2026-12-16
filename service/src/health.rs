@@ -107,14 +107,13 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
                 && live.iter().all(|j| s["pid"] == j.worker)
                 && s["pid"]
                     .as_u64()
-                    .and_then(|p| recovery::birth(p as u32).ok())
-                    == s["birth"].as_u64()
-                && (deferred.unwrap_or(0) == 0
-                    || s["pid"].as_u64().is_some_and(|p| {
-                        report
-                            .lines()
-                            .any(|line| line.trim() == format!("pid = {p}"))
-                    }))
+                    .and_then(|p| u32::try_from(p).ok())
+                    .is_some_and(|p| {
+                        recovery::birth(p).ok() == s["birth"].as_u64()
+                            && report
+                                .lines()
+                                .any(|line| line.trim() == format!("pid = {p}"))
+                    })
         });
     let service_ready = registered
         && launch_ok
@@ -216,6 +215,55 @@ mod tests {
         assert_eq!(bad_result["service_ready"], false);
         assert_eq!(bad_result["ok"], false);
         assert!(!recovering);
+
+        // Non-empty pending with an orphaned/non-launchd listener.json (or
+        // overflowing 64-bit PID) must not falsely report current_login true.
+        fs::remove_file(store.root.join("codex-result-not-a-uuid.json"))?;
+        let pid = std::process::id();
+        let birth = recovery::birth(pid)?;
+        let boot = recovery::boot()?;
+        let watch_id = Uuid::new_v4().to_string();
+        let watch = serde_json::json!({
+            "id": watch_id,
+            "session": "",
+            "target": "wait",
+            "cwd": store.home,
+            "source": {"kind": "signal", "name": "health-check"},
+            "cursor": {"position": 0, "binding": "", "stamp": "", "last": null},
+            "since": 0,
+            "until": null,
+            "phase": "armed",
+            "emitted": false,
+            "generation": 1,
+            "worker": pid,
+            "changed": now(),
+            "attempts": 0,
+            "retry": 0,
+            "fault": null,
+            "reader": null,
+            "runtime": {"boot": boot}
+        });
+        let pending_file = store.path(&watch_id, true);
+        fs::write(&pending_file, serde_json::to_vec(&watch)?)?;
+        fs::set_permissions(&pending_file, fs::Permissions::from_mode(0o600))?;
+        for fake_pid in [u64::from(pid), (1u64 << 32) + u64::from(pid)] {
+            let listener_file = store.root.join("listener.json");
+            fs::write(
+                &listener_file,
+                serde_json::to_vec(&serde_json::json!({
+                    "boot": boot,
+                    "pid": fake_pid,
+                    "started": now(),
+                    "birth": birth,
+                    "parent": 1,
+                    "version": env!("CARGO_PKG_VERSION")
+                }))?,
+            )?;
+            fs::set_permissions(&listener_file, fs::Permissions::from_mode(0o600))?;
+            let (orphan, _) = snapshot(&store)?;
+            assert_eq!(orphan["current_login"], false);
+            assert_eq!(orphan["service_ready"], false);
+        }
         Ok(())
     }
 }

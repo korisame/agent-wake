@@ -44,6 +44,8 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         }
         if j.phase == Phase::Dispatching {
             bridge = None;
+            badge = None;
+            pinned = None;
             deliver(&store, j)?;
             continue;
         }

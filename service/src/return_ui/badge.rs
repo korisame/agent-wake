@@ -416,7 +416,7 @@ impl Reader {
         if !self.pending {
             match self.wake.read(&mut [0]) {
                 Ok(1) => self.latest = self.values.try_recv()?,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 _ => bail!("counter reader disconnected"),
             }
         }

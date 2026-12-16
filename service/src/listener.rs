@@ -1,12 +1,92 @@
 //! Local launchd event loop. Coordinate readers and dispatch each generation once.
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::unix::net::UnixStream;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 static STOP: AtomicBool = AtomicBool::new(false);
+static STOP_SIGNAL: Mutex<Option<Arc<UnixStream>>> = Mutex::new(None);
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
+pub(crate) fn stopping() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+pub(crate) fn stop_signal() -> Option<Arc<UnixStream>> {
+    STOP_SIGNAL.lock().ok().and_then(|g| g.clone())
+}
+struct StopChannel(Option<UnixStream>);
+impl StopChannel {
+    fn open() -> Result<Self> {
+        let (rx, tx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        if let Ok(mut slot) = STOP_SIGNAL.lock() {
+            *slot = Some(Arc::new(rx));
+        }
+        Ok(Self(Some(tx)))
+    }
+    fn notify(&mut self) {
+        self.0.take();
+    }
+}
+impl Drop for StopChannel {
+    fn drop(&mut self) {
+        self.0.take();
+        if let Ok(mut slot) = STOP_SIGNAL.lock() {
+            *slot = None;
+        }
+    }
+}
+fn new_codex_turn(home: &Path, session: &str) -> Option<(agent_wake::turn::Turn, Cursor)> {
+    let turn = agent_wake::turn::Turn {
+        harness: agent_wake::turn::Harness::Codex,
+        from_session: session.to_owned(),
+        from_profile: None,
+        transcript: None,
+    };
+    turn.snapshot(home).ok().map(|cursor| (turn, cursor))
+}
+fn observe_codex_turn(
+    home: &Path,
+    session: &str,
+    codex_turns: &mut HashMap<String, (agent_wake::turn::Turn, Cursor)>,
+    ev: &mut Events,
+) -> bool {
+    let mut drop_turn = false;
+    let mut completed = false;
+    if let Some((turn, cursor)) = codex_turns.get_mut(session) {
+        if turn.subscribe(home, cursor, ev).is_ok() {
+            loop {
+                match turn.check(home, cursor) {
+                    Ok(true) => completed = true,
+                    Ok(false) => break,
+                    Err(_) => {
+                        drop_turn = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            drop_turn = true;
+        }
+    }
+    if drop_turn {
+        codex_turns.remove(session);
+        // Re-snapshot and subscribe on the same tick after rollout rotation or
+        // truncation so publication does not go blind for up to 30 seconds.
+        if let Some((turn, cursor)) = new_codex_turn(home, session)
+            && turn.subscribe(home, &cursor, ev).is_ok()
+        {
+            codex_turns.insert(session.to_owned(), (turn, cursor));
+        }
+    }
+    completed
+}
 pub(super) fn serve(store: Store) -> Result<()> {
     let _owner = store.lock("service.lock")?;
+    STOP.store(false, Ordering::Relaxed);
+    let mut stop_channel = StopChannel::open()?;
     // SAFETY: this process starts single-threaded. The handler performs only an atomic store.
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
@@ -71,43 +151,18 @@ pub(super) fn serve(store: Store) -> Result<()> {
             let active_publisher = publishers
                 .values()
                 .any(|worker| worker.session == report.session);
-            if !codex_turns.contains_key(&report.session) {
-                let turn = agent_wake::turn::Turn {
-                    harness: agent_wake::turn::Harness::Codex,
-                    from_session: report.session.clone(),
-                    from_profile: None,
-                    transcript: None,
-                };
-                if let Ok(cursor) = turn.snapshot(&store.home) {
-                    codex_turns.insert(report.session.clone(), (turn, cursor));
-                }
+            if !codex_turns.contains_key(&report.session)
+                && let Some(entry) = new_codex_turn(&store.home, &report.session)
+            {
+                codex_turns.insert(report.session.clone(), entry);
             }
             if active_publisher {
                 continue;
             }
             // Wake publication as soon as the occupied Codex thread records a
             // completed or aborted turn instead of sleeping for the fallback backoff.
-            let mut drop_turn = false;
-            let mut completed = false;
-            if let Some((turn, cursor)) = codex_turns.get_mut(&report.session) {
-                if turn.subscribe(&store.home, cursor, &mut ev).is_ok() {
-                    loop {
-                        match turn.check(&store.home, cursor) {
-                            Ok(true) => completed = true,
-                            Ok(false) => break,
-                            Err(_) => {
-                                drop_turn = true;
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    drop_turn = true;
-                }
-            }
-            if drop_turn {
-                codex_turns.remove(&report.session);
-            }
+            let completed =
+                observe_codex_turn(&store.home, &report.session, &mut codex_turns, &mut ev);
             if completed && let Some(retries) = publication_retries.get_mut(&report.id) {
                 *retries = (0, Instant::now());
             }
@@ -218,6 +273,8 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 j.phase = Phase::Failed;
                 j.reader = None;
                 j.runtime.birth = None;
+                j.runtime.bridge = false;
+                j.runtime.unfiltered = false;
                 j.fault = Some("original handoff reader lost, check the page".into());
             } else if j.runtime.boot != recovery::boot()? {
                 let _guard = store.lock("state.lock")?;
@@ -254,6 +311,8 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 j.phase = Phase::NeedsHost;
                 j.reader = None;
                 j.runtime.birth = None;
+                j.runtime.bridge = false;
+                j.runtime.unfiltered = false;
                 j.fault = Some("observer stopped, recover from authorized host".into());
             } else if j.reader.is_some() && !j.emitted {
                 if let Some(x) = j.until {
@@ -389,9 +448,10 @@ pub(super) fn serve(store: Store) -> Result<()> {
             }
         }
     }
-    // Drain active workers/publishers briefly on graceful stop so in-flight
-    // turns can finish and drop their Codex app-server cleanly within the
-    // 12-second prepare-upgrade --stopped window.
+    // Wake any parked pre-submission delivery workers immediately, then drain
+    // active workers/publishers briefly so in-flight turns can finish and drop
+    // their Codex app-server cleanly within the 12-second prepare-upgrade window.
+    stop_channel.notify();
     let drain_until = Instant::now() + Duration::from_secs(10);
     while !workers.is_empty() || !publishers.is_empty() {
         let ev = Events::new()?;
@@ -427,4 +487,59 @@ pub(super) fn serve(store: Store) -> Result<()> {
         ev.wait(remaining)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn codex_turn_observer_recovers_immediately_from_rollout_replacement() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let sid = Uuid::new_v4().to_string();
+        let sessions = home.join(".codex/sessions/2026/01/01");
+        fs::create_dir_all(&sessions)?;
+        let rollout = sessions.join(format!("rollout-2026-01-01T00-00-00-{sid}.jsonl"));
+        let db = rusqlite::Connection::open(home.join(".codex/state_5.sqlite"))?;
+        db.execute_batch("CREATE TABLE threads(id TEXT, rollout_path TEXT, archived INTEGER)")?;
+        db.execute(
+            "INSERT INTO threads VALUES(?1, ?2, 0)",
+            [&sid, rollout.to_str().unwrap()],
+        )?;
+        let done = || {
+            serde_json::json!({
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "turn_id": Uuid::new_v4().to_string()}
+            })
+        };
+        fs::write(&rollout, format!("{}\n", done()))?;
+
+        let mut codex_turns = HashMap::new();
+        let entry = new_codex_turn(&home, &sid).context("initial snapshot")?;
+        codex_turns.insert(sid.clone(), entry);
+
+        // Replace the rollout file with a fresh inode (simulating rotation/truncation).
+        let replacement = sessions.join(format!("rollout-2026-01-01T00-00-00-{sid}.tmp"));
+        fs::write(&replacement, "")?;
+        fs::rename(&replacement, &rollout)?;
+
+        // observe_codex_turn must detect the replacement, immediately re-snapshot,
+        // and subscribe ev to the NEW inode on the same tick.
+        let mut ev = Events::new()?;
+        assert!(!observe_codex_turn(&home, &sid, &mut codex_turns, &mut ev));
+        assert!(codex_turns.contains_key(&sid));
+
+        let mut file = File::options().append(true).open(&rollout)?;
+        writeln!(file, "{}", done())?;
+        file.flush()?;
+        assert!(
+            ev.wait(Duration::from_secs(2))?,
+            "ev was not subscribed to replacement rollout inode"
+        );
+        let mut ev2 = Events::new()?;
+        assert!(observe_codex_turn(&home, &sid, &mut codex_turns, &mut ev2));
+        Ok(())
+    }
 }

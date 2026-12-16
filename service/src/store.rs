@@ -391,6 +391,7 @@ impl Store {
                 return self.save(j);
             }
             j.runtime.bridge = false;
+            j.runtime.unfiltered = false;
             use std::{os::unix::process::CommandExt, process::Stdio};
             let child = Command::new(std::env::current_exe()?)
                 .args(["host-events", &j.id])
@@ -500,6 +501,9 @@ impl Store {
         ensure!(j.until.is_none_or(|t| t > now()), "expired");
         if !j.awaiting_review() || now() >= j.changed + 900 {
             j.reader = None;
+            j.runtime.birth = None;
+            j.runtime.bridge = false;
+            j.runtime.unfiltered = false;
         }
         let active = self.jobs(true)?;
         j.check_chain(&active)?;
@@ -541,6 +545,7 @@ impl Store {
                 j.reader = None;
                 j.runtime.birth = None;
                 j.runtime.bridge = false;
+                j.runtime.unfiltered = false;
                 self.save(j)?;
                 dashboard::append(self, prior);
                 return Ok(Rearm::Active);

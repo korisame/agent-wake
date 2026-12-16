@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Wake deferred Codex outbox publication and idle-only delivery immediately when an occupied thread finishes or aborts a turn, handle transient pre-submission errors and full non-blocking RPC pipes safely, serialize original-thread writers across background publication and direct delivery, and harden signal wakeups, lease PID reuse checks, upgrade lock gates, long transcript reads, page draining and advisory lock cleanup.
+- Wake deferred Codex outbox publication and idle-only delivery immediately when an occupied thread finishes or aborts a turn (with immediate recovery after rollout rotation), check the Codex queue before calling `thread/resume` in idle-only mode, enforce turn deadlines before writing to the RPC pipe, defer unsent idle-only waits cleanly on `SIGTERM`, handle explicit null JSON-RPC fields and `EINTR`, serialize original-thread writers across background publication and direct delivery, and harden `doctor` PID checks, lease lookups, upgrade lock gates, long transcript reads, page draining and advisory lock cleanup.
 
 - Keep Codex background results eligible for delivery after a long active turn or a listener restart, without adding anything to the conversation queue. Preserve uncertain submissions for private review.
 

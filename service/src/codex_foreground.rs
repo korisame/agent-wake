@@ -142,7 +142,7 @@ fn pending(rpc: &mut Rpc, seq: &mut u32, job: &Job, path: &Path, id: &str) -> Re
 
 fn retire(store: &Store, job: &Job, id: &str) -> Result<()> {
     let path = skill_path(&store.home)?;
-    let mut rpc = Rpc::open(&store.home, &job.cwd)?;
+    let mut rpc = Rpc::open(&store.home, &store.root)?;
     let mut seq = 1;
     if pending(&mut rpc, &mut seq, job, &path, id)? {
         seq += 1;

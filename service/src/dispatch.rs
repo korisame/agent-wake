@@ -19,7 +19,7 @@ pub(super) fn codex_path(home: &Path) -> Result<PathBuf> {
     }
     bail!("Codex CLI not installed")
 }
-pub fn validate(home: &Path, job: &Job) -> Result<()> {
+fn validate_common(home: &Path, job: &Job) -> Result<()> {
     ensure!(job.cwd.is_dir(), "missing session directory");
     if let Some(key) = &job.case {
         job.check_identity()?;
@@ -48,6 +48,17 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
     if job.target != Target::Wait {
         deadline::path()?;
     }
+    Ok(())
+}
+
+pub(super) fn validate_codex_prereqs(home: &Path, job: &Job) -> Result<()> {
+    validate_common(home, job)?;
+    let _ = codex_path(home)?;
+    Ok(())
+}
+
+pub fn validate(home: &Path, job: &Job) -> Result<()> {
+    validate_common(home, job)?;
     match job.target {
         Target::Wait => (),
         Target::Hermes => hermes::validate(home, job)?,
@@ -90,6 +101,7 @@ pub(super) fn validate_codex_thread(home: &Path, session: &str) -> Result<()> {
 pub(super) enum Outcome {
     State(Phase),
     CodexQueued(String),
+    Defer,
     Rearm,
     Finish,
 }

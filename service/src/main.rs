@@ -776,6 +776,8 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
     }
     let outcome = if stale {
         Outcome::State(Phase::Failed)
+    } else if listener::stopping() {
+        Outcome::Defer
     } else if dispatch::validate(&s.home, &j).is_err() {
         // A missing working directory or unavailable client was detected
         // before any adapter ran. Preserve the exact pending event.
@@ -790,6 +792,15 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
             return Ok(());
         }
         phase = match outcome {
+            Outcome::Defer => {
+                // Graceful listener stop before any bytes crossed the adapter
+                // pipe. Keep the matched event armed for the next listener.
+                j.emitted = true;
+                j.phase = Phase::Armed;
+                j.changed = now();
+                s.save(&j)?;
+                return Ok(());
+            }
             Outcome::Finish => {
                 return s.retire(&j, dashboard::Action::Finished);
             }
@@ -822,6 +833,7 @@ fn deliver(s: &Store, mut j: Job) -> Result<()> {
             j.reader = None;
             j.runtime.birth = None;
             j.runtime.bridge = false;
+            j.runtime.unfiltered = false;
             j.fault = Some("session unavailable before delivery".into());
         }
         j.phase = phase;

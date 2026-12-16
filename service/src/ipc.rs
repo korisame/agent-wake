@@ -99,7 +99,11 @@ pub fn ready(stream: &UnixStream) -> Result<bool> {
     // SAFETY: p contains one valid descriptor, timeout zero checks readiness.
     let result = unsafe { libc::poll(&mut p, 1, 0) };
     if result < 0 {
-        return Err(std::io::Error::last_os_error().into());
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(err.into());
     }
     Ok(result > 0)
 }

@@ -103,7 +103,9 @@ impl Reader {
                 self.1 = true;
                 Ok(true)
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                Ok(false)
+            }
             _ => bail!("pinned view unavailable"),
         }
     }

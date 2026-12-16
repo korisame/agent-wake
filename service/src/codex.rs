@@ -254,8 +254,24 @@ fn destination(job: &Job, mode: Delivery) -> Option<Delivery> {
     Some(mode)
 }
 
+const MIN_TURN_BUDGET: Duration = Duration::from_secs(30);
+
+fn has_turn_budget(end: Instant) -> bool {
+    end.saturating_duration_since(Instant::now()) >= MIN_TURN_BUDGET
+}
+
+fn new_turn_watch(home: &Path, session: &str) -> Option<(agent_wake::turn::Turn, Cursor)> {
+    let turn = agent_wake::turn::Turn {
+        harness: agent_wake::turn::Harness::Codex,
+        from_session: session.to_owned(),
+        from_profile: None,
+        transcript: None,
+    };
+    turn.snapshot(home).ok().map(|cursor| (turn, cursor))
+}
+
 pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
-    use dispatch::Outcome::State;
+    use dispatch::Outcome::{Defer, State};
     let store = Store::new(home.to_owned())?;
     let Ok(mode) = delivery(&store, None) else {
         return Ok(State(Phase::NeedsHost));
@@ -266,6 +282,9 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
     let mut delay = Duration::from_secs(2);
     let mut turn_watch: Option<(agent_wake::turn::Turn, Cursor)> = None;
     loop {
+        if listener::stopping() {
+            return Ok(Defer);
+        }
         {
             let _guard = store.lock("state.lock")?;
             if store.get(&job.id).ok().as_ref() != Some(job) {
@@ -276,18 +295,13 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
             && destination(job, mode) == Some(Delivery::Direct)
             && turn_watch.is_none()
         {
-            let turn = agent_wake::turn::Turn {
-                harness: agent_wake::turn::Harness::Codex,
-                from_session: job.session.clone(),
-                from_profile: None,
-                transcript: None,
-            };
-            if let Ok(cursor) = turn.snapshot(&store.home) {
-                turn_watch = Some((turn, cursor));
-            }
+            turn_watch = new_turn_watch(&store.home, &job.session);
         }
         if let Some(outcome) = send_once(&store, job, end, mode)? {
             return Ok(outcome);
+        }
+        if listener::stopping() {
+            return Ok(Defer);
         }
         let remaining = busy_until.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -300,16 +314,24 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
         delay = (delay * 2).min(Duration::from_secs(30));
         // Retry delivery of the saved event. No source reads or queued prompts
         // occur here. The writer gate is free between attempts. Wake early when
-        // the occupied Codex thread records a completed or aborted turn.
+        // the occupied Codex thread records a completed or aborted turn or the
+        // listener requests a graceful shutdown.
         loop {
             let mut changes = Events::new()?;
+            let stop_rx = listener::stop_signal();
+            if let Some(ref rx) = stop_rx {
+                changes.readable(rx)?;
+            }
+            if listener::stopping() {
+                return Ok(Defer);
+            }
             if store.observed(&job.id, &mut changes).ok().as_ref() != Some(job) {
                 return Ok(State(Phase::NeedsHost));
             }
+            let mut failed = false;
+            let mut completed = false;
             if let Some((turn, cursor)) = turn_watch.as_mut() {
                 if turn.subscribe(&store.home, cursor, &mut changes).is_ok() {
-                    let mut completed = false;
-                    let mut failed = false;
                     loop {
                         match turn.check(&store.home, cursor) {
                             Ok(true) => completed = true,
@@ -320,15 +342,20 @@ pub(super) fn send(home: &Path, job: &Job) -> Result<dispatch::Outcome> {
                             }
                         }
                     }
-                    if failed {
-                        turn_watch = None;
-                    } else if completed {
-                        delay = Duration::from_secs(1);
-                        break;
-                    }
                 } else {
-                    turn_watch = None;
+                    failed = true;
                 }
+            }
+            if failed {
+                turn_watch = None;
+                if let Some((turn, cursor)) = new_turn_watch(&store.home, &job.session)
+                    && turn.subscribe(&store.home, &cursor, &mut changes).is_ok()
+                {
+                    turn_watch = Some((turn, cursor));
+                }
+            } else if completed {
+                delay = Duration::from_secs(1);
+                break;
             }
             let wait = next_try.saturating_duration_since(Instant::now());
             if wait.is_zero() {
@@ -347,9 +374,12 @@ fn send_once(
     end: Instant,
     mode: Delivery,
 ) -> Result<Option<dispatch::Outcome>> {
-    use dispatch::Outcome::{CodexQueued, State};
+    use dispatch::Outcome::{CodexQueued, Defer, State};
     if foreground::deliver(store, job)? {
         return Ok(Some(State(Phase::Matched)));
+    }
+    if listener::stopping() {
+        return Ok(Some(Defer));
     }
     // Declare this before the RPC. Reverse drop order guarantees EOF and
     // process exit before another local writer can resume this session.
@@ -361,6 +391,9 @@ fn send_once(
         Ok(None) => return Ok(None),
         Err(_) => return Ok(Some(State(Phase::NeedsHost))),
     };
+    if listener::stopping() {
+        return Ok(Some(Defer));
+    }
     let Some(mode) = destination(job, mode) else {
         return Ok(Some(State(Phase::NeedsHost)));
     };
@@ -372,8 +405,54 @@ fn send_once(
         Ok(None) => return Ok(None),
         Err(_) => return Ok(Some(State(Phase::NeedsHost))),
     };
-    let Ok((mut rpc, route)) = prepare(store, job) else {
-        return Ok(Some(State(Phase::NeedsHost)));
+    if listener::stopping() {
+        return Ok(Some(Defer));
+    }
+    let (mut rpc, route) = if job.codex_idle_only {
+        if current_dispatch(store, job).is_err()
+            || dispatch::validate_codex_prereqs(&store.home, job).is_err()
+        {
+            return Ok(Some(State(Phase::NeedsHost)));
+        }
+        match dispatch::codex_thread_active(&store.home, &job.session) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Some(State(Phase::NeedsHost))),
+            Err(_) => return Ok(None),
+        }
+        if !has_turn_budget(end) {
+            return Ok(Some(State(Phase::NeedsHost)));
+        }
+        let Ok(mut rpc) = Rpc::open(&store.home, &job.cwd) else {
+            return Ok(None);
+        };
+        // Check the queue before calling thread/resume so an idle-only wake
+        // never briefly steals writer ownership while a user draft is queued,
+        // and re-check after acquiring the writer to close any draft race.
+        if !matches!(background::queue_empty(&mut rpc, 4, &job.session), Ok(true)) {
+            return Ok(None);
+        }
+        let Ok(Route::Tool) = resume(&mut rpc, job) else {
+            return Ok(None);
+        };
+        if !matches!(background::queue_empty(&mut rpc, 5, &job.session), Ok(true)) {
+            return Ok(None);
+        }
+        if current_dispatch(store, job).is_err()
+            || dispatch::validate_codex_prereqs(&store.home, job).is_err()
+        {
+            return Ok(Some(State(Phase::NeedsHost)));
+        }
+        match dispatch::codex_thread_active(&store.home, &job.session) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Some(State(Phase::NeedsHost))),
+            Err(_) => return Ok(None),
+        }
+        (rpc, Route::Tool)
+    } else {
+        let Ok(prepared) = prepare(store, job) else {
+            return Ok(Some(State(Phase::NeedsHost)));
+        };
+        prepared
     };
     if job.until.is_some_and(|until| until <= now()) {
         return Ok(Some(State(Phase::Expired)));
@@ -381,6 +460,9 @@ fn send_once(
     // A local consumer may have arrived during resume or writer contention.
     if foreground::deliver(store, job)? {
         return Ok(Some(State(Phase::Matched)));
+    }
+    if listener::stopping() {
+        return Ok(Some(Defer));
     }
     let request = match route {
         Route::Skill if job.codex_idle_only => return Ok(None),
@@ -391,10 +473,8 @@ fn send_once(
             skill_request(job, &path)
         }
         Route::Tool => {
-            if job.codex_idle_only
-                && !matches!(background::queue_empty(&mut rpc, 4, &job.session), Ok(true))
-            {
-                return Ok(None);
+            if !has_turn_budget(end) {
+                return Ok(Some(State(Phase::NeedsHost)));
             }
             // A busy writer may have delayed the wake. A stale panel must
             // not start a new model turn even if the first read succeeded.
