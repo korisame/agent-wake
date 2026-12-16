@@ -157,7 +157,7 @@ impl Store {
         j.check_identity()?;
         Ok(j)
     }
-    fn quarantine(&self, path: &Path) -> Result<()> {
+    pub(super) fn quarantine(&self, path: &Path) -> Result<()> {
         let name = Uuid::new_v4().to_string();
         fs::rename(path, self.root.join("quarantine").join(name))?;
         Ok(())

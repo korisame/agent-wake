@@ -46,7 +46,7 @@ pub(super) fn serve(store: Store) -> Result<()> {
         for id in finished {
             publishers.remove(&id);
         }
-        let queued = codex::queued_reports(&store)?;
+        let queued = codex::queued_reports(&store, true)?;
         publication_retries.retain(|id, _| queued.iter().any(|report| &report.id == id));
         let mut started_publisher = false;
         let mut next_publication = None::<Instant>;

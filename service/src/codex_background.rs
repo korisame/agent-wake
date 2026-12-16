@@ -259,10 +259,12 @@ fn publish(store: &Store, job: &Job, answer: &str, mode: Delivery) -> Result<()>
     {
         let _guard = store.lock("state.lock")?;
         ensure!(
-            !local_path(store, &id).try_exists()?,
+            !path.try_exists()? && !local_path(store, &id).try_exists()?,
             "result already retained"
         );
-        tmp.persist_noclobber(&path)?;
+        // Rename under the state lock. Some filesystems implement
+        // no-clobber persistence with a hard link and a separate unlink.
+        tmp.persist(&path)?;
         File::open(path.parent().context("missing result directory")?)?.sync_all()?;
     }
     if mode == Delivery::Local {
@@ -279,28 +281,36 @@ pub(crate) struct QueuedReport {
     created: std::time::SystemTime,
 }
 
-pub(crate) fn queued_reports(store: &Store) -> Result<Vec<QueuedReport>> {
+fn queued_report(entry: &fs::DirEntry) -> Result<QueuedReport> {
+    let id = entry
+        .file_name()
+        .into_string()
+        .ok()
+        .context("invalid result name")?;
+    let report: Report = Store::read_json(&entry.path())?;
+    uuid(&report.session)?;
+    uuid(&report.id)?;
+    ensure!(
+        id == event_id(&report.session, &report.id, report.generation),
+        "invalid result binding"
+    );
+    Ok(QueuedReport {
+        id,
+        session: report.session,
+        created: entry.metadata()?.modified()?,
+    })
+}
+
+pub(crate) fn queued_reports(store: &Store, repair: bool) -> Result<Vec<QueuedReport>> {
     let mut queued = Vec::new();
     let _guard = store.lock("state.lock")?;
     for entry in fs::read_dir(outbox(store))? {
         let entry = entry?;
-        let id = entry
-            .file_name()
-            .into_string()
-            .ok()
-            .context("invalid result name")?;
-        let report: Report = Store::read_json(&entry.path())?;
-        uuid(&report.session)?;
-        uuid(&report.id)?;
-        ensure!(
-            id == event_id(&report.session, &report.id, report.generation),
-            "invalid result binding"
-        );
-        queued.push(QueuedReport {
-            id,
-            session: report.session,
-            created: entry.metadata()?.modified()?,
-        });
+        match queued_report(&entry) {
+            Ok(report) => queued.push(report),
+            Err(_) if repair => store.quarantine(&entry.path())?,
+            Err(error) => return Err(error),
+        }
     }
     queued.sort_by_key(|r| r.created);
     Ok(queued)
@@ -439,14 +449,20 @@ mod tests {
         save("verified")?;
         assert!(save("duplicate").is_err());
         assert!(pending_reports(&store)?.is_empty());
-        let mut queued = queued_reports(&store)?;
+        let unexpected = outbox(&store).join("unrelated");
+        fs::write(&unexpected, "unexpected file")?;
+        assert!(queued_reports(&store, false).is_err());
+        assert!(unexpected.exists());
+        let mut queued = queued_reports(&store, true)?;
+        assert!(!unexpected.exists());
+        assert_eq!(fs::read_dir(store.root.join("quarantine"))?.count(), 1);
         assert_eq!(queued.len(), 1);
         let mut queued = queued.pop().unwrap();
         assert_eq!(queued.session, watch.session);
         // A result that exceeded the retry window goes to private review.
         queued.created = std::time::UNIX_EPOCH;
         deliver_report(&store, &queued)?;
-        assert!(queued_reports(&store)?.is_empty());
+        assert!(queued_reports(&store, false)?.is_empty());
         let reports = pending_reports(&store)?;
         assert_eq!(reports.len(), 1);
         let (ticket, path) = &reports[0];

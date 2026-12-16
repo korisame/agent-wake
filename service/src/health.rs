@@ -108,7 +108,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     });
     let codex_delivery = codex::delivery(store, None).ok();
     let reports = codex::pending_reports(store)?.len();
-    let deferred = codex::queued_reports(store)?.len();
+    let deferred = codex::queued_reports(store, false)?.len();
     let service_ready = registered
         && launch_ok
         && codex_delivery.is_some()
