@@ -166,6 +166,7 @@ struct Scope {
     tab: Option<Element>,
     first: Element,
     mount: Option<iab::Mount>,
+    web_app_window: bool,
 }
 impl Scope {
     fn views(window: &Element, codex_iab: bool) -> Result<Vec<Self>> {
@@ -181,7 +182,28 @@ impl Scope {
             tab,
             first,
             mount: None,
+            web_app_window: false,
         }])
+    }
+    // Safari web apps have no tab in their Accessibility tree. A redirect
+    // replaces the document, but the original, dedicated window persists.
+    // Never broaden a normal browser's document pin to a window pin.
+    fn allow_navigation(&mut self, pid: u32) -> Result<()> {
+        if self.tab.is_none() {
+            let exe = agent_wake::ipc::process_path(i32::try_from(pid)?)?;
+            ensure!(
+                matches!(
+                    exe.to_str(),
+                    Some(
+                        "/System/Library/CoreServices/Web App.app/Contents/MacOS/Web App"
+                            | "/System/Volumes/Preboot/Cryptexes/App/System/Library/CoreServices/Web App.app/Contents/MacOS/Web App"
+                    )
+                ),
+                "sign-in monitoring needs an identifiable tab or a dedicated Safari web app"
+            );
+            self.web_app_window = true;
+        }
+        Ok(())
     }
     fn selection(
         pid: u32,
@@ -189,6 +211,7 @@ impl Scope {
         path: Option<&str>,
         unique_window: bool,
         codex_iab: bool,
+        login_origin: Option<&str>,
     ) -> Result<Self> {
         if codex_iab {
             Handoff::check_desktop(pid)?;
@@ -212,11 +235,16 @@ impl Scope {
             if unique_window && window.role().as_deref() == Some("AXScrollArea") {
                 continue;
             }
-            for view in Self::views(&window, codex_iab)? {
-                if view.first.origin().as_deref() != Some(origin)
-                    || path.is_some_and(|p| !view.first.matches_path(p))
-                {
+            for mut view in Self::views(&window, codex_iab)? {
+                let Some(site) = view.first.origin() else {
                     continue;
+                };
+                let inbox = site == origin && path.is_none_or(|p| view.first.matches_path(p));
+                if !inbox && Some(site.as_str()) != login_origin {
+                    continue;
+                }
+                if login_origin.is_some() {
+                    view.allow_navigation(pid)?;
                 }
                 ensure!(
                     result.is_none(),
@@ -233,7 +261,9 @@ impl Scope {
     }
     fn key(&self) -> String {
         let pin = self.tab.as_ref().unwrap_or(&self.first);
-        let identity = if let Some(mount) = &self.mount {
+        let identity = if self.web_app_window {
+            format!("web-app-window-v1:{}", self.window.id())
+        } else if let Some(mount) = &self.mount {
             format!(
                 "iab-v1:{}:{}:{}:{}",
                 self.window.id(),
@@ -252,7 +282,7 @@ impl Scope {
     }
     /// After registration, look up the native window by identity. Never
     /// search a second browser window by site or assume it still has focus.
-    fn pinned(pid: u32, cursor: &Cursor, codex_iab: bool) -> Result<Self> {
+    fn pinned(pid: u32, cursor: &Cursor, codex_iab: bool, follow_login: bool) -> Result<Self> {
         if codex_iab {
             Handoff::check_desktop(pid)?;
         }
@@ -265,7 +295,13 @@ impl Scope {
             .filter(|w| Self::window_key(w) == handle);
         let window = same.next().context("original window unavailable")?;
         ensure!(same.next().is_none(), "ambiguous window pin");
-        let mut matching = Self::views(&window, codex_iab)?
+        let mut views = Self::views(&window, codex_iab)?;
+        if follow_login {
+            for view in &mut views {
+                view.allow_navigation(pid)?;
+            }
+        }
+        let mut matching = views
             .into_iter()
             .filter(|scope| scope.key() == cursor.stamp);
         let scope = matching
@@ -296,6 +332,8 @@ impl Scope {
             if current.tab.as_ref() != Some(tab) {
                 return Ok(None);
             }
+        } else if self.web_app_window {
+            ensure!(current.tab.is_none(), "web app acquired a tab strip");
         } else {
             ensure!(
                 current.page.as_ref() == Some(&self.first),
@@ -336,6 +374,7 @@ pub fn preflight(rule: &Handoff, cursor: &mut Cursor) -> Result<serde_json::Valu
             None,
             rule.unique_window,
             rule.codex_iab,
+            None,
         )
     })?;
     ax::begin_read();
@@ -383,7 +422,7 @@ pub fn verify(rule: &Handoff, cursor: &Cursor) -> Result<()> {
         "browser instance changed"
     );
     complete_read(|| {
-        let scope = Scope::pinned(rule.pid, cursor, rule.codex_iab)?;
+        let scope = Scope::pinned(rule.pid, cursor, rule.codex_iab, false)?;
         ensure!(
             !scope.first.busy() && scope.first.origin().as_ref() == Some(&rule.origin),
             "original page unavailable"
@@ -409,13 +448,13 @@ struct Bound {
     page: Option<(Element, Observer)>,
 }
 impl Bound {
-    fn new(pid: u32, cursor: &Cursor, codex_iab: bool) -> Result<Self> {
+    fn new(pid: u32, cursor: &Cursor, codex_iab: bool, follow_login: bool) -> Result<Self> {
         ensure!(
             cursor.position == i64::try_from(process::birth(pid)?)?
                 && cursor.binding == process::boot()?,
             "browser instance changed"
         );
-        let scope = complete_read(|| Scope::pinned(pid, cursor, codex_iab))?;
+        let scope = complete_read(|| Scope::pinned(pid, cursor, codex_iab, follow_login))?;
         let window = Observer::subscribe(
             &scope.window,
             &[
@@ -464,7 +503,7 @@ impl Bound {
             page: None,
         })
     }
-    fn selected_page(&mut self, origin: &str) -> Result<Option<Element>> {
+    fn selected_page(&mut self) -> Result<Option<Element>> {
         ax::begin_read();
         let Some(page) = self.scope.selected()? else {
             self.page = None;
@@ -487,15 +526,18 @@ impl Bound {
             )?;
             self.page = Some((page.clone(), obs));
         }
-        if page.origin().as_deref() != Some(origin) || page.busy() {
+        if page.busy() {
             return Ok(None);
         }
         Ok(Some(page))
     }
     fn check(&mut self, rule: &Handoff) -> Result<Option<Element>> {
-        let Some(page) = self.selected_page(&rule.origin)? else {
+        let Some(page) = self.selected_page()? else {
             return Ok(None);
         };
+        if page.origin().as_ref() != Some(&rule.origin) {
+            return Ok(None);
+        }
         let candidate = inspect(&page, rule)?.result();
         if candidate.is_some()
             && (page.origin().as_ref() != Some(&rule.origin)

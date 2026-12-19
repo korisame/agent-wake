@@ -63,6 +63,8 @@ The explicit `--codex-iab` option checks the desktop executable, app bundle iden
 
 The [web badge reader](docs/web-badge.md) shares the browser permission and pinning boundary. It compares the origin, a public path and the accessible names of controls of the requested role. With `--title-label`, it also checks the selected page's public title for a bracketed count. Keep personal names, account identifiers, secrets and URLs with parameters out of commands. Browser state can change accounts within the same tab. Another conversation, a delayed sync or a misleading control can change the number. Check the account and the underlying records before acting. A count alone cannot establish the sender, delivery or authorization.
 
+With `--login-origin` the reader compares one additional exact origin without inspecting the sign-in document's contents. Use a distinct, dedicated sign-in site. The original process, boot and window stay pinned. Only the system Safari web app executable may use a window pin across document changes without a tab. A sign-in redirect or a return to the public control is a reason to check the session. Reconcile activity on the expected account before continuing. Never provide credentials, codes or sign-in links to the watcher.
+
 ## Optional skill links
 
 The [skill planner](docs/skill-links.md) reads local Markdown as untrusted text. It neither evaluates the contents nor calls an agent. A plan can list private skill names. Redact those names before sharing a report. Review proposed edits and keep a copy of custom instructions. Run installation from a trusted source tree and build directory. Do not run other skill installers simultaneously.

@@ -59,6 +59,10 @@ pub struct WebBadge {
     /// Require one window at this origin and path, even in the background.
     #[arg(long)]
     pub unique_window: bool,
+    /// Also signal a stable redirect to this distinct sign-in origin and the inbox's return.
+    #[arg(long, requires = "unique_window")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_origin: Option<String>,
 }
 
 pub fn path_key(path: &str) -> Option<String> {
@@ -79,6 +83,10 @@ impl WebBadge {
     pub fn normalize(&mut self) -> Result<()> {
         self.origin = parse_origin(&self.origin)
             .context("use an exact HTTPS origin without a path or credentials")?;
+        if let Some(login) = &mut self.login_origin {
+            *login = parse_origin(login)
+                .context("use an exact sign-in origin without a path or credentials")?;
+        }
         self.path = path_key(&self.path).context("use an exact public path without parameters")?;
         ensure!(
             !self.label.trim_end().ends_with(char::is_numeric),
@@ -95,6 +103,12 @@ impl WebBadge {
         self.validate()
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.login_origin
+                .as_ref()
+                .is_none_or(|login| self.unique_window && login != &self.origin),
+            "--login-origin needs --unique-window and a separate sign-in origin"
+        );
         if let Some(seconds) = self.title_idle_seconds {
             ensure!(
                 self.title_label.is_some() && (30..=3600).contains(&seconds),
@@ -112,6 +126,7 @@ impl WebBadge {
         for digest in [&self.origin, &self.path, &self.label]
             .into_iter()
             .chain(&self.title_label)
+            .chain(&self.login_origin)
         {
             ensure!(
                 digest.len() == 64
@@ -252,11 +267,25 @@ impl WindowBadge {
     }
 }
 
+/// Access transitions are independent of unread count increases. A return
+/// asks the caller to reconcile the gap, even if the counter is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    LoginRequired,
+    WaitingForInbox,
+    InboxReturned,
+    SourceLost,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reading {
-    pub count: u32,
+    /// Absent until the first verified count when registered during sign-in.
+    pub count: Option<u32>,
     pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
     /// A health event. It makes no claim about new items.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stalled: bool,
@@ -266,18 +295,63 @@ pub struct Reading {
 impl Reading {
     pub fn initial(count: u32) -> Self {
         Self {
-            count,
+            count: Some(count),
             available: true,
+            access: None,
             stalled: false,
             previous: None,
         }
+    }
+    pub fn waiting() -> Self {
+        Self {
+            count: None,
+            available: false,
+            access: Some(Access::WaitingForInbox),
+            stalled: false,
+            previous: None,
+        }
+    }
+    pub fn waiting_for_inbox(&self) -> bool {
+        self.access == Some(Access::WaitingForInbox)
+    }
+    pub fn interrupted(&self) -> bool {
+        matches!(
+            self.access,
+            Some(Access::LoginRequired | Access::SourceLost)
+        )
+    }
+    pub fn interrupt(&mut self, cause: Access) {
+        debug_assert!(matches!(cause, Access::LoginRequired | Access::SourceLost));
+        self.access = Some(cause);
+        self.available = false;
+        self.stalled = false;
+        self.previous = None;
+    }
+    pub fn rearm(&mut self) -> Result<()> {
+        ensure!(
+            self.access != Some(Access::SourceLost),
+            "review the lost browser and register a fresh pin"
+        );
+        self.access = match self.access {
+            Some(Access::LoginRequired | Access::WaitingForInbox) => Some(Access::WaitingForInbox),
+            _ => None,
+        };
+        self.available = false;
+        self.stalled = false;
+        self.previous = None;
+        Ok(())
     }
     pub fn observe(&mut self, value: Option<u32>) -> bool {
         self.stalled = false;
         self.available = value.is_some();
         let Some(count) = value else { return false };
-        let old = std::mem::replace(&mut self.count, count);
-        self.previous = (old < count).then_some(old);
+        let old = self.count.replace(count);
+        if self.waiting_for_inbox() {
+            self.previous = None;
+            self.access = Some(Access::InboxReturned);
+            return true;
+        }
+        self.previous = old.filter(|n| *n < count);
         self.previous.is_some()
     }
     pub fn mark_stalled(&mut self) {
@@ -345,8 +419,80 @@ mod tests {
             title_idle_seconds: None,
             zero_on_bare_link: false,
             unique_window: false,
+            login_origin: None,
         }
     }
+    #[test]
+    fn login_is_opt_in_distinct_and_never_stores_site_names() -> Result<()> {
+        let mut old = example();
+        old.normalize()?;
+        let legacy = serde_json::to_string(&old)?;
+        assert!(!legacy.contains("login_origin"));
+        assert_eq!(serde_json::from_str::<WebBadge>(&legacy)?, old);
+        for (unique_window, origin) in [
+            (false, "https://login.example.org"),
+            (true, "https://example.org:443"),
+            (true, "http://login.example.org"),
+            (true, "https://login.example.org/sign-in"),
+            (true, "https://name@login.example.org"),
+            (true, "https://login.example.org?q=private"),
+        ] {
+            let mut invalid = WebBadge {
+                unique_window,
+                login_origin: Some(origin.into()),
+                ..example()
+            };
+            assert!(invalid.normalize().is_err());
+        }
+        let mut rule = WebBadge {
+            unique_window: true,
+            login_origin: Some("https://login.example.org".into()),
+            ..example()
+        };
+        rule.normalize()?;
+        let stored = serde_json::to_string(&rule)?;
+        assert!(!stored.contains("example.org"));
+        let mut damaged: WebBadge = serde_json::from_str(&stored)?;
+        damaged.login_origin = Some("raw".into());
+        assert!(damaged.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn one_access_cycle_survives_restart_and_then_detects_arrivals() -> Result<()> {
+        for initial in [None, Some(0), Some(3)] {
+            for returned in [0, 3, 5] {
+                let mut reading = if let Some(count) = initial {
+                    let mut r = Reading::initial(count);
+                    r.interrupt(Access::LoginRequired);
+                    assert!(r.interrupted() && !r.available);
+                    r.rearm()?;
+                    r
+                } else {
+                    Reading::waiting()
+                };
+                assert!(reading.waiting_for_inbox());
+                assert!(!reading.observe(None));
+                assert_eq!(reading.count, initial);
+                let mut restored: Reading = serde_json::from_slice(&serde_json::to_vec(&reading)?)?;
+                assert!(restored.observe(Some(returned)));
+                assert_eq!(restored.access, Some(Access::InboxReturned));
+                assert_eq!(restored.previous, None);
+                assert!(restored.available && !restored.interrupted());
+                restored.rearm()?;
+                assert!(!restored.observe(Some(returned)));
+                assert_eq!(restored, Reading::initial(returned));
+                assert!(restored.observe(Some(returned + 1)));
+                assert_eq!(restored.previous, Some(returned));
+                restored.interrupt(Access::SourceLost);
+                assert!(restored.rearm().is_err());
+                assert!(restored.interrupted() && !restored.available);
+                assert_eq!(restored.count, Some(returned + 1));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn idle_guard_is_opt_in_and_requires_an_exact_public_title() -> Result<()> {
         let mut base = example();
@@ -381,7 +527,7 @@ mod tests {
         assert!(reading.stalled);
         assert!(!reading.available);
         assert_eq!(reading.previous, None);
-        assert_eq!(reading.count, 4);
+        assert_eq!(reading.count, Some(4));
         assert!(!reading.observe(Some(4)));
         assert_eq!(reading, Reading::initial(4));
         assert!(reading.observe(Some(5)));
@@ -468,12 +614,12 @@ mod tests {
         for unconfirmed in ["New items", "New items, New messages", "New items …"] {
             assert!(!previous.observe(rule.value(unconfirmed)));
             assert!(!previous.available);
-            assert_eq!(previous.count, 3);
+            assert_eq!(previous.count, Some(3));
         }
         assert!(!previous.observe(rule.title_value("[3]New mail")));
         assert!(previous.available);
         assert!(!previous.observe(rule.value("New items 0")));
-        assert_eq!(previous.count, 0);
+        assert_eq!(previous.count, Some(0));
         assert_eq!(rule.title_value("【0】New mail"), Some(0));
         assert!(previous.observe(rule.title_value("(1)New mail")));
         Ok(())
@@ -527,7 +673,7 @@ mod tests {
         assert!(!b.observe(Some(3)));
         assert!(!b.observe(None));
         assert!(!b.available);
-        assert_eq!(b.count, 3);
+        assert_eq!(b.count, Some(3));
         let data = serde_json::to_vec(&b)?;
         let mut b: Reading = serde_json::from_slice(&data)?;
         assert!(!b.observe(Some(3)));

@@ -59,6 +59,7 @@ pub(super) fn views(window: &Element, host: Element) -> Result<Vec<Scope>> {
                     window: window.clone(),
                     tab: Some(holder.clone()),
                     first: page,
+                    web_app_window: false,
                     mount: Some(Mount {
                         host: host.clone(),
                         slot: slot.clone(),

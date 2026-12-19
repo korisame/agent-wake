@@ -40,6 +40,33 @@ Use `--target codex` instead of `--target wait` for direct return to an already 
 
 In [direct mode](clients.md#codex-desktop-and-cli), add `--codex-idle-only` to `watch --target codex` to keep the event with Agent Wake while the thread is occupied. The same option on `rearm` requires the original session and generation. An existing foreground waiter still receives the event directly. Otherwise Agent Wake retries only delivery for up to twelve minutes, bounded by the watch deadline. A result marked `needs_host` still requires review. Both fork modes already avoid queued skills.
 
+## Resume an inbox after sign-in
+
+If a dedicated inbox redirects to a separate, verified sign-in origin, add `--login-origin` and `--unique-window` to both commands. Use an identifiable browser tab or a dedicated Safari web app. Verify the app, account and public control before relying on the watch.
+
+```sh
+set -- --pid "$pid" --unique-window --origin https://messages.example.org \
+  --path /inbox --role toggle --label Unread \
+  --login-origin https://login.example.org
+agent-wake web-badge-check "$@"
+agent-wake watch --target codex --codex-idle-only web-badge "$@"
+```
+
+The preview must identify one eligible view across both origins. The pin is a `tab` or the original `web-app-window` of the system Safari web app process. The latter survives document changes inside that window. Other tabless windows are unsupported. The reader never follows a replacement process. It compares only the top-level origin on the sign-in page. An in-page dialog, another window or a sign-in flow that stays on the inbox origin cannot be detected this way.
+
+Check `access` on the receipt or `cursor.badge.access` in `show`. Use the same ID and exact generation for each transition.
+
+| State | What to do |
+| --- | --- |
+| `login_required` | A redirect persisted for three seconds. Verify the interruption and run `agent-wake rearm "$id" --generation "$gen"` without a count. The first read catches a return during delivery. |
+| `waiting_for_inbox` | Check for an armed reader. Ask once to sign in in the same window if still needed. Registration on the sign-in page starts here, with a null count. The last known number, if any, stays private and unavailable. |
+| `inbox_returned` | The public counter at the exact inbox origin and path remained stable for two seconds. Check the account and reconcile all activity over the gap, including already read items. Rearm after review. |
+| `source_lost` | The original pin could not be recovered. Check the app and permissions. If authorized, verify and register a fresh pin in the original session, then finish the old result. A lost pin cannot be rearmed. |
+
+These are requests for review. The return wakes even at zero or the same count. Use a public counter that can be read independently of an animated title. A title alone cannot signal a return. A missing control never establishes a login. Keep `--stop-after 1` off when both events are needed.
+
+An interrupted inbox returns a nonzero `await` status and preserves the result even with `--finish`. Scoped waiters report the interruption as `unavailable`. The service reports active return readers separately in `doctor.waiting_for_inbox`. A waiting reader observes only the return, with message coverage suspended. Close the watch when the original task ends.
+
 ## When it changes
 
 Read `show` and verify ID, generation, session and phase. Compare `cursor.badge.previous` and `cursor.badge.count`. Confirm the account and review all relevant activity since the last verified item, including messages already read. Track stable message references in the private case. Only the original task can authorize a reply or another action.

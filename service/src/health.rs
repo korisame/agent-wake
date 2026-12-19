@@ -71,10 +71,19 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     };
     let mut invalid = 0;
     let mut paused_badges = 0;
+    let mut waiting_for_inbox = 0;
     let mut paused_windows = 0;
     let events = Events::new()?;
     for j in &live {
-        let paused = j.source.counter_pid().is_some()
+        let waiting = j.phase == Phase::Armed
+            && !j.emitted
+            && j.cursor.badge.is_some_and(|b| b.waiting_for_inbox())
+            && j.reader.is_some();
+        if waiting {
+            waiting_for_inbox += 1;
+        }
+        let paused = !waiting
+            && j.source.counter_pid().is_some()
             && !j.emitted
             && j.cursor.badge.is_none_or(|b| !b.available);
         if paused && matches!(j.source, Source::WindowBadge(_)) {
@@ -105,7 +114,11 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
     let stalled = results.iter().filter(|j| j.stalled_counter()).count();
     let attention = results
         .iter()
-        .filter(|j| j.stalled_counter() || matches!(j.phase, Phase::Failed | Phase::Uncertain))
+        .filter(|j| {
+            j.stalled_counter()
+                || j.interrupted_counter()
+                || matches!(j.phase, Phase::Failed | Phase::Uncertain)
+        })
         .count();
     let hooks = [App::Beeper, App::Mail].map(|app| match client::configured(app, &store.home) {
         Ok(true) => "pinned",
@@ -156,6 +169,7 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         "unfiltered":live.iter().filter(|j|j.runtime.bridge && j.runtime.unfiltered).count(),
         "registered":registered, "active":live.len(), "degraded":invalid,
         "paused_web_badges":paused_badges,
+        "waiting_for_inbox":waiting_for_inbox,
         "stalled_web_badges":stalled,
         "paused_window_badges":paused_windows,
         "lifecycle":{"beeper":hooks[0], "mail":hooks[1]},

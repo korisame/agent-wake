@@ -12,6 +12,24 @@ pub(super) fn counter_backoff(attempt: usize, elapsed: Duration) -> Option<i64> 
     }
 }
 
+// On an opted-in counter, loss of the pin (including a Mac restart)
+// must reach the original session. Never follow a replacement PID or
+// mislabel a missing browser as a sign-in page or an unread message.
+fn signal_lost_source(j: &mut Job) -> bool {
+    if matches!(&j.source, Source::WebBadge(rule) if rule.login_origin.is_some())
+        && let Some(badge) = &mut j.cursor.badge
+    {
+        badge.interrupt(agent_wake::web_badge::Access::SourceLost);
+        j.emitted = true;
+        j.phase = Phase::Armed;
+        j.retry = 0;
+        j.attempts = 0;
+        j.fault = None;
+        return true;
+    }
+    false
+}
+
 fn defer_on_stop(store: &Store, id: &str, pid: u32, birth: u64) -> Result<()> {
     let _guard = store.lock("state.lock")?;
     let Ok(mut j) = store.get(id) else {
@@ -263,6 +281,9 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                     delay = (until - time).min(backoff);
                     j.attempts += 1;
                     j.fault = Some("reconnecting to pinned counter".into());
+                } else if time < until && signal_lost_source(&mut j) {
+                    // The ordinary delivery path owns the event and retains
+                    // the generation, destination and no-queue policy.
                 } else {
                     j.phase = if until <= time {
                         Phase::Expired

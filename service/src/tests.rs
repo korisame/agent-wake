@@ -746,6 +746,7 @@ pub(super) fn inbox_counter(home: &Path) -> Result<Job> {
         title_idle_seconds: None,
         zero_on_bare_link: false,
         unique_window: true,
+        login_origin: None,
     };
     rule.normalize()?;
     job.source = Source::WebBadge(Box::new(rule));

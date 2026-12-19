@@ -66,6 +66,9 @@ fn report(source: &Source, state: &str, cursor: &Cursor, include_path: bool) -> 
     let mut status = json!({"source":source.kind(),"state":state});
     if let Some(badge) = &cursor.badge {
         status["available"] = json!(badge.available);
+        if let Some(access) = badge.access {
+            status["access"] = json!(access);
+        }
         if badge.available {
             status["count"] = json!(badge.count);
         }
@@ -248,6 +251,10 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         match check_outcome(interrupted(), matched, Instant::now() >= deadline) {
             CheckOutcome::Interrupted => return Ok(false),
             CheckOutcome::Matched => {
+                if cursor.badge.is_some_and(|badge| badge.interrupted()) {
+                    report(&source, "unavailable", &cursor, false)?;
+                    bail!("inbox access interrupted")
+                }
                 if cursor.badge.is_some_and(|badge| badge.stalled) {
                     report(&source, "stalled", &cursor, false)?;
                     bail!("rotating counter unavailable, check the original page")

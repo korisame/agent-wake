@@ -417,16 +417,28 @@ impl Job {
         );
         let badge = self.cursor.badge.as_mut().context("missing counter")?;
         ensure!(
-            count <= badge.count,
+            badge.access.is_none() || badge.available,
+            "cannot review a missing inbox"
+        );
+        ensure!(
+            badge.count.is_some_and(|last| count <= last),
             "reviewed count exceeds the saved count, check for new arrivals"
         );
-        badge.count = count;
+        badge.count = Some(count);
         Ok(())
     }
 
     // A frozen title is a request to check the source, never a new message.
     fn stalled_counter(&self) -> bool {
         self.cursor.badge.is_some_and(|reading| reading.stalled)
+    }
+    fn access_event(&self) -> Option<agent_wake::web_badge::Access> {
+        self.cursor.badge.and_then(|reading| reading.access)
+    }
+    fn interrupted_counter(&self) -> bool {
+        self.cursor
+            .badge
+            .is_some_and(|reading| reading.interrupted())
     }
 
     fn can_check_in(&self) -> bool {
@@ -498,7 +510,19 @@ impl Job {
                 && a.role == b.role
                 && a.origin == b.origin
                 && a.path == b.path
-                && self.cursor.stamp == other.cursor.stamp;
+                && (self.cursor.stamp == other.cursor.stamp
+                    || ((a.login_origin.is_some() || b.login_origin.is_some())
+                        && self
+                            .cursor
+                            .stamp
+                            .split_once('.')
+                            .is_some_and(|(window, _)| {
+                                other
+                                    .cursor
+                                    .stamp
+                                    .split_once('.')
+                                    .is_some_and(|(w, _)| w == window)
+                            })));
         }
         if let (Source::Handoff(a), Source::Handoff(b)) = (&self.source, &other.source) {
             // A caller cannot start redundant readers for one human step by
@@ -597,6 +621,26 @@ impl Job {
         }
         if let Source::WebBadge(rule) = &self.source {
             rule.validate()?;
+        }
+        if let Some(badge) = self.cursor.badge {
+            use agent_wake::web_badge::Access;
+            ensure!(
+                badge.count.is_some()
+                    || matches!(
+                        badge.access,
+                        Some(Access::WaitingForInbox | Access::SourceLost)
+                    ),
+                "missing counter baseline"
+            );
+            if let Some(access) = badge.access {
+                ensure!(
+                    matches!(&self.source, Source::WebBadge(r) if r.login_origin.is_some())
+                        && !badge.stalled
+                        && badge.previous.is_none()
+                        && badge.available == (access == Access::InboxReturned),
+                    "invalid inbox access state"
+                );
+            }
         }
         if let Source::WindowBadge(rule) = &self.source {
             rule.validate()?;
@@ -714,6 +758,9 @@ fn receipt(j: &Job) -> serde_json::Value {
     }
     if let Some(badge) = j.cursor.badge {
         data["counter_available"] = badge.available.into();
+        if let Some(access) = badge.access {
+            data["access"] = serde_json::json!(access);
+        }
         if badge.stalled {
             data["counter_stalled"] = true.into();
         }
@@ -1265,6 +1312,10 @@ fn main() -> Result<()> {
                 summary(&j)?;
                 bail!("rotating counter stalled, result retained for review")
             }
+            if j.interrupted_counter() {
+                summary(&j)?;
+                bail!("inbox access interrupted, result retained for review")
+            }
             if finish {
                 if matches!(j.source, Source::Handoff(_)) {
                     j.verify_return()?;
@@ -1422,7 +1473,10 @@ fn main() -> Result<()> {
                 let mut j = store.get(&id)?;
                 j.check_generation(generation)?;
                 ensure!(
-                    (j.stop_after.is_none() && j.cursor.quiet.is_none()) || generation.is_some(),
+                    (j.stop_after.is_none()
+                        && j.cursor.quiet.is_none()
+                        && j.access_event().is_none())
+                        || generation.is_some(),
                     "bounded or filtered watches require --generation"
                 );
                 if codex_idle_only {

@@ -155,8 +155,8 @@ fn reviewed_tab(job: &Job, candidate: &Cursor) -> Result<(String, Job)> {
     let count = candidate
         .badge
         .filter(|b| b.available && !b.stalled)
-        .context("replacement counter unavailable")?
-        .count;
+        .and_then(|b| b.count)
+        .context("replacement counter unavailable")?;
     let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
         "agent-wake/rebind/v1",
         job,
@@ -168,7 +168,7 @@ fn reviewed_tab(job: &Job, candidate: &Cursor) -> Result<(String, Job)> {
     // Never absorb a rise during the gap. A lower, reviewed count catches
     // a replacement arrival that races the new reader's first observation.
     let badge = next.cursor.badge.as_mut().context("missing counter")?;
-    badge.count = badge.count.min(count);
+    badge.count = badge.count.map(|old| old.min(count));
     Ok((digest, next))
 }
 
@@ -350,12 +350,12 @@ mod web_rebind_tests {
             let (hash, resumed) = reviewed_tab(&job, &page)?;
             assert_ne!(hash, digest);
             let mut reading = resumed.cursor.badge.unwrap();
-            assert_eq!(reading.count, old);
+            assert_eq!(reading.count, Some(old));
             assert!(!reading.available);
             assert!(reading.observe(Some(arrival)));
             assert_eq!(reading.previous, Some(old));
         }
-        assert_eq!(job.cursor.badge.unwrap().count, 3);
+        assert_eq!(job.cursor.badge.unwrap().count, Some(3));
         Ok(())
     }
 }

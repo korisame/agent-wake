@@ -193,7 +193,9 @@ impl Scope {
                     match j.phase {
                         // Keep the failed observation private and available for
                         // review even when another member is already matched.
-                        Phase::Matched if j.stalled_counter() => (State::Unavailable, None),
+                        Phase::Matched if j.stalled_counter() || j.interrupted_counter() => {
+                            (State::Unavailable, None)
+                        }
                         Phase::Matched => (State::Matched, j.cursor.ending),
                         Phase::NeedsHost => (State::NeedsHost, None),
                         Phase::Expired => (State::Expired, None),

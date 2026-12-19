@@ -6,7 +6,7 @@ use agent_wake::{
     events::Events,
     process,
     sources::Source,
-    web_badge::{Reading, WebBadge},
+    web_badge::{Access, Reading, WebBadge},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -20,7 +20,9 @@ use std::{
 /// Walk containers only. A nested document, other control, editor or link
 /// is never a reason to traverse its contents or request text values.
 fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
-    if rule.title_label.is_some()
+    // A public title alone cannot establish that the inbox has returned.
+    if rule.login_origin.is_none()
+        && rule.title_label.is_some()
         && let Some((n, _)) = page.badge_sample(rule)
     {
         return Ok(Some((page.clone(), n)));
@@ -61,6 +63,20 @@ fn counter(page: &Element, rule: &WebBadge) -> Result<Option<(Element, u32)>> {
 
 // Count and optional title offset. The latter never leaves the AX thread.
 type Sample = (u32, Option<u8>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Inbox(Sample),
+    Login,
+    Unknown,
+}
+impl Page {
+    fn sample(self) -> Option<Sample> {
+        match self {
+            Self::Inbox(s) => Some(s),
+            _ => None,
+        }
+    }
+}
 struct Control {
     node: Element,
     page: Element,
@@ -92,11 +108,11 @@ struct View {
 impl View {
     fn new(rule: &WebBadge, cursor: &Cursor) -> Result<Self> {
         Ok(Self {
-            bound: Bound::new(rule.pid, cursor, false)?,
+            bound: Bound::new(rule.pid, cursor, false, rule.login_origin.is_some())?,
             control: None,
         })
     }
-    fn read(&mut self, rule: &WebBadge, last: Option<u32>) -> Result<Option<Sample>> {
+    fn read(&mut self, rule: &WebBadge, last: Option<u32>) -> Result<Page> {
         ax::begin_read();
         // Some sites constantly animate their title. An unchanged control
         // may suppress a scan, but only a full new selection can move state.
@@ -110,19 +126,33 @@ impl View {
             && sample.0 == prior
             && ax::complete()
         {
-            return Ok(Some(sample));
+            return Ok(Page::Inbox(sample));
         }
-        let Some(page) = self.bound.selected_page(&rule.origin)? else {
+        let Some(page) = self.bound.selected_page()? else {
             self.control = None;
-            return Ok(None);
+            return Ok(Page::Unknown);
         };
+        let site = page.origin();
+        if site.as_ref() != Some(&rule.origin) {
+            self.control = None;
+            // Compare only the origin. Do not descend into a sign-in page.
+            if let Some(login) = &rule.login_origin
+                && site.as_ref() == Some(login)
+                && self.bound.scope.selected()?.as_ref() == Some(&page)
+                && page.origin().as_ref() == Some(login)
+                && !page.busy()
+            {
+                return Ok(Page::Login);
+            }
+            return Ok(Page::Unknown);
+        }
         if !page.matches_path(&rule.path) {
             self.control = None;
-            return Ok(None);
+            return Ok(Page::Unknown);
         }
         let Some((node, n)) = counter(&page, rule)? else {
             self.control = None;
-            return Ok(None);
+            return Ok(Page::Unknown);
         };
         if self
             .control
@@ -158,9 +188,9 @@ impl View {
             || !page.matches_path(&rule.path)
             || page.busy()
         {
-            return Ok(None);
+            return Ok(Page::Unknown);
         }
-        Ok(sample)
+        Ok(sample.map_or(Page::Unknown, Page::Inbox))
     }
 }
 
@@ -179,14 +209,15 @@ pub fn preflight(rule: &WebBadge, cursor: &mut Cursor) -> Result<serde_json::Val
             Some(&rule.path),
             rule.unique_window,
             false,
+            rule.login_origin.as_deref(),
         )
     })?;
     cursor.stamp = scope.key();
     let mut view = View::new(rule, cursor)?;
-    let mut read = || {
-        complete_read(|| view.read(rule, None))?
-            .map(|sample| sample.0)
-            .context("select one available public counter on the exact page")
+    let mut read = || match complete_read(|| view.read(rule, None))? {
+        Page::Inbox((count, _)) => Ok(Reading::initial(count)),
+        Page::Login => Ok(Reading::waiting()),
+        Page::Unknown => bail!("select one available public counter on the exact page"),
     };
     let n = read()?;
     ax::drain_burst(STABLE)?;
@@ -194,13 +225,19 @@ pub fn preflight(rule: &WebBadge, cursor: &mut Cursor) -> Result<serde_json::Val
         n == read()?,
         "counter changed, check the inbox before arming"
     );
-    cursor.badge = Some(Reading::initial(n));
-    let pin = if scope.tab.is_some() {
+    cursor.badge = Some(n);
+    let pin = if scope.web_app_window {
+        "web-app-window"
+    } else if scope.tab.is_some() {
         "tab"
     } else {
         "document"
     };
-    Ok(serde_json::json!({"ok":true,"pin":pin,"count":n,"observing":false}))
+    let mut preview = serde_json::json!({"ok":true,"pin":pin,"count":n.count,"observing":false});
+    if let Some(access) = n.access {
+        preview["access"] = serde_json::to_value(access)?;
+    }
+    Ok(preview)
 }
 
 // Confirm increases before waking and let a temporary loading zero settle
@@ -259,10 +296,33 @@ impl Motion {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Update {
     Count(Option<u32>),
     Stalled,
+    LoginRequired,
+}
+
+// Only positive observations start a confirmation deadline. A short SSO
+// bounce or a missing control never counts as a login. Once acknowledged
+// the same redirect stays quiet until a stable, real counter comes back.
+#[derive(Default)]
+struct AccessEdge(Option<(Update, Instant)>);
+impl AccessEdge {
+    fn check(&mut self, waiting: bool, page: Page, now: Instant) -> Option<(Update, Instant)> {
+        let (update, grace) = match (waiting, page) {
+            (false, Page::Login) => (Update::LoginRequired, Duration::from_secs(3)),
+            (true, Page::Inbox((n, _))) => (Update::Count(Some(n)), Duration::from_secs(2)),
+            _ => {
+                self.0 = None;
+                return None;
+            }
+        };
+        if self.0.is_none_or(|(old, _)| old != update) {
+            self.0 = Some((update, now + grace));
+        }
+        self.0
+    }
 }
 
 fn observe(
@@ -276,7 +336,7 @@ fn observe(
     // Keep the accessibility objects on their own run loop. Both readers
     // share the same stability and duplicate suppression rules.
     let mut motion = None;
-    type ReadCounter = dyn FnMut(Option<u32>) -> Result<Option<Sample>>;
+    type ReadCounter = dyn FnMut(Option<u32>) -> Result<Page>;
     let mut read: Box<ReadCounter> = match source {
         Source::WebBadge(rule) => {
             motion = rule.title_idle_seconds.map(Motion::new);
@@ -291,11 +351,18 @@ fn observe(
         }
         Source::WindowBadge(rule) => {
             let view = super::window::View::new(&rule, &cursor)?;
-            Box::new(move |_| Ok(view.read(&rule)?.map(|n| (n, None))))
+            Box::new(move |_| {
+                Ok(view
+                    .read(&rule)?
+                    .map_or(Page::Unknown, |n| Page::Inbox((n, None))))
+            })
         }
         _ => bail!("missing counter source"),
     };
-    let mut baseline = cursor.badge.context("counter cursor missing")?.count;
+    let reading = cursor.badge.context("counter cursor missing")?;
+    let waiting = reading.waiting_for_inbox();
+    let mut baseline = reading.count;
+    let mut edge = AccessEdge::default();
     let mut published = None;
     let mut candidate = Stability::default();
     let mut after_bind = None;
@@ -317,13 +384,14 @@ fn observe(
         } else {
             published.flatten()
         };
-        let sample = match read(last) {
+        let page = match read(last) {
             Ok(x) if ax::complete() => {
                 retries = 0;
                 x
             }
             _ if retries < 3 && ax::authorized() && Instant::now() < deadline => {
                 candidate = Stability::default();
+                edge = AccessEdge::default();
                 let pause = Duration::from_millis(150 << retries);
                 retries += 1;
                 ax::drain_burst(pause.min(deadline.saturating_duration_since(Instant::now())))?;
@@ -336,8 +404,19 @@ fn observe(
             return Ok(());
         }
         let mut limit = deadline;
+        if let Some((update, confirm)) = edge.check(waiting, page, now) {
+            if now >= confirm {
+                tx.send(update)?;
+                wake.write_all(&[1])?;
+                return Ok(());
+            }
+            limit = limit.min(confirm);
+        }
+        // While signed out, publish only a pause until the return is
+        // confirmed. The first count is never assumed to be zero.
+        let sample = page.sample().filter(|_| !waiting);
         let value = sample.map(|s| s.0);
-        let settling = candidate.wait(baseline, value, now);
+        let settling = baseline.and_then(|n| candidate.wait(n, value, now));
         if let Some(at) = settling {
             limit = limit.min(at);
         } else if published != Some(value) {
@@ -348,16 +427,19 @@ fn observe(
             wake.write_all(&[1])?;
             published = Some(value);
             if let Some(n) = value {
-                if n > baseline {
+                if baseline.is_some_and(|old| n > old) {
                     return Ok(());
                 }
-                baseline = n;
+                baseline = Some(n);
             }
         }
         if let Some(at) = after_bind {
             limit = limit.min(at);
         }
-        if let Some(motion) = motion.as_mut() {
+        if !waiting
+            && edge.0.is_none()
+            && let (Some(motion), Some(baseline)) = (motion.as_mut(), baseline)
+        {
             motion.update(baseline, sample, now);
             if let Some(at) = motion.until {
                 if at > now {
@@ -420,6 +502,10 @@ impl Reader {
         }
         self.pending = match self.latest {
             Update::Count(value) => state.observe(value),
+            Update::LoginRequired => {
+                state.interrupt(Access::LoginRequired);
+                true
+            }
             Update::Stalled => {
                 state.mark_stalled();
                 true
@@ -432,6 +518,39 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn access_edges_need_stable_positive_evidence() {
+        let mut edge = AccessEdge::default();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let inbox = |n| Page::Inbox((n, None));
+        let login = Update::LoginRequired;
+        assert_eq!(edge.check(false, Page::Unknown, t), None);
+        assert_eq!(edge.check(false, Page::Login, t), Some((login, at(3))));
+        assert_eq!(edge.check(false, inbox(0), at(1)), None);
+        assert_eq!(edge.check(false, Page::Login, at(2)), Some((login, at(5))));
+        assert_eq!(edge.check(false, Page::Login, at(5)), Some((login, at(5))));
+        assert_eq!(edge.check(true, Page::Login, at(7)), None);
+        assert_eq!(edge.check(true, Page::Login, at(300)), None);
+        assert_eq!(
+            edge.check(true, inbox(0), at(301)),
+            Some((Update::Count(Some(0)), at(303)))
+        );
+        assert_eq!(edge.check(true, Page::Unknown, at(302)), None);
+        assert_eq!(
+            edge.check(true, inbox(0), at(304)),
+            Some((Update::Count(Some(0)), at(306)))
+        );
+        assert_eq!(
+            edge.check(true, inbox(4), at(305)),
+            Some((Update::Count(Some(4)), at(307)))
+        );
+        assert_eq!(
+            edge.check(true, inbox(4), at(307)),
+            Some((Update::Count(Some(4)), at(307)))
+        );
+        assert_eq!(edge.check(false, inbox(4), at(308)), None);
+    }
     #[test]
     fn only_motion_of_the_validated_positive_title_extends_the_deadline() {
         let t = Instant::now();

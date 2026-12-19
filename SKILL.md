@@ -76,6 +76,15 @@ Se una scheda dedicata è stata chiusa e il browser è ancora lo stesso, verific
 
 Con Codex in modalità `direct`, se vuoi evitare voci generate da Agent Wake nella coda della chat occupata, registra l’attesa con `watch --target codex --codex-idle-only`. Su un esito già verificato, dalla stessa sessione puoi attivarlo quando usi `rearm "$id" --generation "$gen" --codex-idle-only`. Se un turno della stessa chat è già in attesa con `await`, riceve l’evento direttamente. Negli altri casi Agent Wake conserva il segnale e attende un turno disponibile per un massimo di dodici minuti. Se la disponibilità non torna, lo stato richiede verifica.
 
+### Accesso scaduto durante il monitoraggio
+
+Se una casella già autorizzata reindirizza a un dominio di accesso distinto e verificato, aggiungi `--unique-window --login-origin "$origine_accesso"` a `web-badge-check` e a `watch … web-badge`. Usa il PID verificato di una web app Safari dedicata o di un browser con scheda identificabile. Verifica `pin` uguale a `web-app-window` o `tab`. Mantieni l'origine, il percorso e il controllo della casella. Non usare dati di accesso o URL completi. Per Codex conserva la chat originale e `--codex-idle-only`. Usa una sola registrazione.
+
+- Se l'accesso è già richiesto, il controllo mostra `waiting_for_inbox` con conteggio sconosciuto. Registra subito l'attesa. Se avviene durante l'ascolto, `access: login_required` risveglia la sessione una volta. Controlla `show`, il caso e la finestra, poi usa `agent-wake rearm "$id" --generation "$gen"` senza conteggio. Anche un rientro già avvenuto sarà rilevato.
+- Prima di avvisare verifica il lettore, `armed`, la nuova generazione e `cursor.badge.access` uguale a `waiting_for_inbox`. Se serve ancora, chiedi una sola volta di accedere nella stessa finestra. Non chiedere codici o un messaggio di conferma. Rispetta l'eventuale controllo manuale del browser. Se il rientro è già scattato, evita l'avviso superato.
+- Con `inbox_returned` verifica l'account e l'attività dall'ultimo riscontro, anche a conteggio invariato o zero. Poi riattiva la stessa attesa per i messaggi e verifica `cursor.badge.available`. Un evento di accesso non identifica il titolare o nuovi messaggi.
+- Con `source_lost` verifica processo, riavvio e permessi. Ripristina la fonte soltanto se autorizzato. Su un processo nuovo verifica la finestra, registra e controlla una sola attesa sostitutiva nella chat di origine e chiudi il vecchio evento con `finish` sulla generazione esatta. Se manca un lettore affidabile, segnala il blocco una volta. Evita riarmi in ciclo e timer paralleli.
+
 ## Rientro da un passaggio manuale
 
 Mantieni il controllo dell’utente. Rispetta i passaggi di consegna, pausa e restituzione richiesti dal browser. Se un’interfaccia richiede il rientro esplicito della persona, non aggirarlo. Non risolvere il CAPTCHA, inserire codici o usare indizi sull’identità come prova del risultato. Non chiedere né acquisire password, OTP, cookie, link di verifica o screenshot dei campi.

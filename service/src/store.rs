@@ -556,9 +556,7 @@ impl Store {
         j.generation = j.generation.checked_add(1).context("generation overflow")?;
         j.cursor.matches.clear();
         if let Some(badge) = j.cursor.badge.as_mut() {
-            badge.previous = None;
-            badge.available = false;
-            badge.stalled = false;
+            badge.rearm()?;
         }
         if let Some(requests) = &mut j.cursor.requests {
             requests.pending_without_message.clear();

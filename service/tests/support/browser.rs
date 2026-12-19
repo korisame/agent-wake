@@ -184,15 +184,18 @@ impl Page {
 }
 fn local_page(destination: Option<&Page>) -> Result<Page> {
     let http = TcpListener::bind("127.0.0.1:0")?;
-    let origin = format!("http://{}", http.local_addr()?);
     let prefix = format!("/{}/", uuid::Uuid::new_v4());
+    serve_page(http, prefix, destination.map_or("./", |p| &p.url))
+}
+fn serve_page(http: TcpListener, prefix: String, destination: &str) -> Result<Page> {
+    let origin = format!("http://{}", http.local_addr()?);
     let url = format!("{origin}{prefix}test?discard_marker=fixture#ignored");
     let timeout = if std::env::var_os("AGENT_WAKE_TEST_OPEN_MANUALLY").is_some() {
         120
     } else {
         10
     };
-    let page = PAGE.replace("LOCAL_DESTINATION", destination.map_or("./", |p| &p.url));
+    let page = PAGE.replace("LOCAL_DESTINATION", destination);
     let loaded = thread::spawn(move || -> Result<TcpStream> {
         let events = agent_wake::events::Events::new()?;
         events.readable(&http)?;
@@ -532,6 +535,214 @@ fn exact_return_origin_and_disabled_button() -> Result<()> {
         );
         window.close()?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires running Safari, Accessibility and installed Codex CLI"]
+fn registration_during_sign_in_wakes_codex_without_a_user_message() -> Result<()> {
+    let pid = safari()?;
+    let (_tmp, home, cli, listener) = fixture()?;
+    let model = thread::spawn(move || -> Result<()> {
+        for marker in ["LOCAL_SEED", "La casella è ricomparsa", "INBOX_CHECKED"] {
+            let (stream, _) = listener.accept()?;
+            let payload = request(&stream)?;
+            ensure!(payload.contains(marker), "unexpected delivery");
+            for private in [
+                "FIXTURE_SKILL_ONLY",
+                "Local unread",
+                "discard_marker",
+                "127.0.0.1:",
+            ] {
+                ensure!(!payload.contains(private), "unexpected data in model input");
+            }
+            if marker == "LOCAL_SEED" {
+                reply(stream)?
+            } else {
+                respond(stream, "INBOX_CHECKED")?
+            }
+        }
+        Ok(())
+    });
+    let session = seed(&home, &cli)?;
+    support::run(&home, &["codex-delivery", "background"])?;
+    let destination = local_page(None)?;
+    let path = destination
+        .url
+        .strip_prefix(&destination.origin)
+        .unwrap()
+        .split('?')
+        .next()
+        .unwrap();
+    let (login, mut window, mut changes) = local_page(Some(&destination))?.open()?;
+    let (_service, watch) = support::first(
+        &home,
+        &[
+            "watch",
+            "--target",
+            "codex",
+            "--session",
+            &session,
+            "--codex-idle-only",
+            "web-badge",
+            "--pid",
+            &pid,
+            "--unique-window",
+            "--origin",
+            &destination.origin,
+            "--path",
+            path,
+            "--role",
+            "toggle",
+            "--label",
+            "Local unread",
+            "--login-origin",
+            &login,
+        ],
+    )?;
+    assert_eq!(watch["state"], "armed");
+    assert_eq!(watch["access"], "waiting_for_inbox");
+    let id = watch["id"].as_str().context("missing ID")?;
+    let read = || support::run(&home, &["show", id]);
+    assert!(read()?["cursor"]["badge"]["count"].is_null());
+    writeln!(changes, "data: next\n")?;
+    let mut returned = destination.loaded.join().expect("target thread panicked")?;
+    window.0 = destination.url;
+    writeln!(returned, "data: badge 0 replace\n")?;
+    let result = support::run(
+        &home,
+        &["await", id, "--generation", "1", "--timeout", "20"],
+    )?;
+    assert_eq!(result["state"], "resumed");
+    assert_eq!(result["access"], "inbox_returned");
+    assert_eq!(result["session"], session);
+    assert_eq!(read()?["cursor"]["badge"]["count"], 0);
+    model.join().expect("local model thread panicked")?;
+    wait_until(|| {
+        fs::read_dir(home.join("Library/Application Support/Agent Wake/codex-outbox"))
+            .is_ok_and(|mut v| v.next().is_none())
+    })?;
+    let mut desktop = Desktop::open(&home, &cli)?;
+    desktop.empty(&session)?;
+    let turns = desktop.call(
+        "thread/turns/list",
+        serde_json::json!({"threadId":session,"limit":5,"itemsView":"summary"}),
+    )?;
+    assert_eq!(turns["data"].as_array().unwrap().len(), 2);
+    let items = turns["data"][0]["items"].as_array().unwrap();
+    assert!(items.iter().all(|i| i["type"] != "userMessage"));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i["type"] == "agentMessage" && i["text"] == "INBOX_CHECKED")
+            .count(),
+        1
+    );
+    ensure!(
+        support::command(&home, &["finish", id, "--generation", "1"])
+            .output()?
+            .status
+            .success()
+    );
+    window.close()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires running Safari and Accessibility with a disposable test window"]
+fn inbox_sign_in_and_same_count_return() -> Result<()> {
+    let pid = safari()?;
+    let tmp = tempfile::tempdir()?;
+    let h = tmp.path();
+    let http = TcpListener::bind("127.0.0.1:0")?;
+    let prefix = format!("/{}/", uuid::Uuid::new_v4());
+    let path = format!("{prefix}test");
+    let url = format!(
+        "http://{}{path}?discard_marker=fixture#ignored",
+        http.local_addr()?
+    );
+    let login = serve_page(TcpListener::bind("127.0.0.1:0")?, prefix.clone(), &url)?;
+    let (origin, mut window, mut changes) =
+        serve_page(http.try_clone()?, prefix.clone(), &login.url)?.open()?;
+    let args = [
+        "--pid",
+        &pid,
+        "--unique-window",
+        "--origin",
+        &origin,
+        "--path",
+        &path,
+        "--role",
+        "toggle",
+        "--label",
+        "Local unread",
+        "--login-origin",
+        &login.origin,
+    ];
+    let check = [&["web-badge-check"][..], &args].concat();
+    let start = [&["watch", "--target", "wait", "web-badge"][..], &args].concat();
+    let preview = support::run(h, &check)?;
+    assert_eq!(preview["count"], 3);
+    // Keep the isolated listener up across the one-shot wait results.
+    let (_service, _anchor) =
+        support::first(h, &["watch", "--target", "wait", "signal", "test-anchor"])?;
+    let reg = support::run(h, &start)?;
+    let id = reg["id"].as_str().context("missing id")?;
+    let read = || support::run(h, &["show", id]);
+    let resume = |generation| support::run(h, &["rearm", id, "--generation", generation]);
+    let consume = |generation| {
+        support::run(
+            h,
+            &["await", id, "--generation", generation, "--timeout", "9"],
+        )
+    };
+    writeln!(changes, "data: next\n")?;
+    let mut during = login.loaded.join().expect("login server panicked")?;
+    window.0 = login.url;
+    wait_until(|| read().is_ok_and(|j| j["phase"] == "matched"))?;
+    assert_eq!(read()?["cursor"]["badge"]["access"], "login_required");
+    assert_eq!(read()?["cursor"]["badge"]["count"], 3);
+    assert!(consume("1").is_err());
+    let waiting = resume("1")?;
+    assert_eq!(waiting["access"], "waiting_for_inbox");
+    assert_eq!(waiting["state"], "armed");
+    assert_eq!(support::run(h, &start)?["id"], id);
+    assert!(support::run(h, &check)?["count"].is_null());
+    assert!(resume("1").is_err());
+    let returned = serve_page(http, prefix, "./")?;
+    writeln!(during, "data: next\n")?;
+    let mut after = returned.loaded.join().expect("inbox server panicked")?;
+    window.0 = returned.url;
+    assert_eq!(consume("2")?["access"], "inbox_returned");
+    let state = read()?;
+    assert_eq!(state["cursor"]["badge"]["count"], 3);
+    assert!(state["cursor"]["badge"]["previous"].is_null());
+    for private in [
+        origin,
+        login.origin,
+        path,
+        "Local unread".into(),
+        "discard_marker".into(),
+    ] {
+        ensure!(
+            !state.to_string().contains(&private),
+            "raw selector retained"
+        );
+    }
+    assert_eq!(resume("2")?["counter_available"], true);
+    writeln!(after, "data: badge 4 replace\n")?;
+    assert_eq!(consume("3")?["state"], "matched");
+    let state = read()?;
+    assert!(state["cursor"]["badge"]["access"].is_null());
+    assert_eq!(state["cursor"]["badge"]["previous"], 3);
+    assert_eq!(state["cursor"]["badge"]["count"], 4);
+    ensure!(
+        support::command(h, &["finish", id, "--generation", "3"])
+            .output()?
+            .status
+            .success()
+    );
+    window.close()?;
     Ok(())
 }
 

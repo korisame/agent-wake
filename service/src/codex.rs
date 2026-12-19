@@ -50,6 +50,25 @@ fn event_id(session: &str, id: &str, generation: u32) -> String {
 }
 
 fn event(job: &Job) -> String {
+    if let Some(access) = job.access_event() {
+        use agent_wake::web_badge::Access;
+        let guidance = match access {
+            Access::LoginRequired => {
+                "Verifica se il sito chiede ancora di accedere. Riattiva questa generazione per il rientro e controlla che sia in attesa o già rientrata. Se serve ancora, chiedi una volta di accedere nella stessa finestra senza scrivere una conferma."
+            }
+            Access::InboxReturned => {
+                "La casella è ricomparsa. Verifica account e novità anche già lette dall’ultimo riscontro, poi riattiva il contatore se il compito continua."
+            }
+            Access::SourceLost => {
+                "Il lettore ha perso la finestra o il processo. Verifica la fonte e il promemoria privato. Se autorizzato, registra una nuova attesa sulla finestra verificata e chiudi il vecchio evento. Non riarmare il processo perso."
+            }
+            Access::WaitingForInbox => "Verifica lo stato di attesa senza ripetere l’avviso.",
+        };
+        return format!(
+            "Agent Wake | {} | {}. Applica la skill agent-wake e controlla sessione, generazione, show e promemoria privato. {guidance} Nessuna credenziale, codice o nuova autorizzazione. Un evento di accesso non dimostra l’arrivo di messaggi.",
+            job.id, job.generation
+        );
+    }
     if job.in_app_browser() {
         return format!(
             "Agent Wake | {} | {}. Rientro nel browser integrato della chat originale. Applica la skill agent-wake. Verifica sessione, generazione, show e handoff-verify. Ritrova la stessa scheda con gli strumenti del browser autorizzati e rispetta la restituzione del controllo. Verifica account ed esito. Nessuna credenziale, codice o nuova autorizzazione. Chiudi questa generazione senza riarmarla e riprendi il compito richiesto.",

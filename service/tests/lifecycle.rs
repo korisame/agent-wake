@@ -10,6 +10,71 @@ mod support;
 use support::{command, run, start};
 
 #[test]
+fn reboot_reports_a_lost_sign_in_reader_once_without_following_a_reused_pid() -> Result<()> {
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let d = tempfile::tempdir()?;
+    let h = d.path();
+    run(h, &["list"])?;
+    let mut source: agent_wake::sources::Source = serde_json::from_value(json!({
+        "kind":"web_badge", "pid":std::process::id(), "origin":"https://example.org",
+        "path":"/inbox", "label":"Unread", "role":"toggle", "unique_window":true,
+        "login_origin":"https://login.example.org"
+    }))?;
+    source.normalize()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let old = uuid::Uuid::new_v4().to_string();
+    let watch = json!({
+        "id":id, "session":"", "target":"wait", "cwd":h, "source":source,
+        "cursor":{"position":1, "binding":old, "stamp":"old.window", "last":null,
+            "badge":{"count":null, "available":false,"access":"waiting_for_inbox"}},
+        "since":5, "until":null, "phase":"armed", "emitted":false,
+        "generation":2, "worker":0, "changed":20, "attempts":0, "retry":0,
+        "fault":null, "reader":null, "runtime":{"boot":old}
+    });
+    let file = h
+        .join("Library/Application Support/Agent Wake/pending")
+        .join(&id);
+    fs::write(&file, serde_json::to_vec(&watch)?)?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    let service = start(h)?;
+    let receipt = command(
+        h,
+        &[
+            "await",
+            &id,
+            "--generation",
+            "2",
+            "--timeout",
+            "8",
+            "--finish",
+        ],
+    )
+    .output()?;
+    assert!(!receipt.status.success());
+    let receipt: Value = serde_json::from_slice(&receipt.stdout)?;
+    assert_eq!(receipt["state"], "matched");
+    assert_eq!(receipt["access"], "source_lost");
+    assert_eq!(receipt["counter_available"], false);
+    let state = run(h, &["show", &id])?;
+    assert_eq!(state["runtime"]["restored"], 1);
+    assert_eq!(state["cursor"]["binding"], old);
+    assert!(state["cursor"]["badge"]["count"].is_null());
+    assert!(run(h, &["rearm", &id, "--generation", "2"]).is_err());
+    drop(service);
+    let _next = start(h)?;
+    assert_eq!(run(h, &["show", &id])?, state);
+    assert!(
+        command(h, &["finish", &id, "--generation", "2"])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(run(h, &["show", &id]).is_err());
+    Ok(())
+}
+
+#[test]
 fn only_one_consumer_can_finish_and_a_failed_ending_survives() -> Result<()> {
     let d = tempfile::tempdir()?;
     let h = d.path();
