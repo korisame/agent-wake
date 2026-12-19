@@ -173,6 +173,10 @@
 "Unfiltered" = "未过滤";
 "Page paused" = "页面已暂停";
 "Counter stalled" = "计数器停滞";
+"Sign-in required" = "需要登录";
+"Window lost" = "窗口不可用";
+"Waiting for sign-in" = "等待登录";
+"Inbox available" = "收件箱可用";
 "Session" = "会话";
 "Service offline" = "服务离线";
 "Your turn" = "等待你操作";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "请运行 agent-wake doctor 检查服务。";
 "Return to the original tab and check its counter." = "请返回原标签页并检查计数器。";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "标题已停止滚动。请先检查收件箱和同步状态，再重新启用监控。";
+"Use the same window to sign in and leave the inbox open." = "请在同一窗口中登录，并保持收件箱打开。";
+"Check the original browser window before starting a new watch." = "开始新的监控前，请检查原来的浏览器窗口。";
+"The inbox is visible again. The unread count may be unchanged." = "收件箱已重新显示。未读消息数可能没有变化。";
 "This reader cannot filter routine events." = "此读取器无法过滤常规事件。";
 "Verify the destination session before retrying." = "重试前请检查目标会话。";
 "Check the source and session before retrying." = "重试前请检查来源和会话。";

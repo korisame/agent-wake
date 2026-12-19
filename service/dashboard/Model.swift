@@ -109,7 +109,7 @@ struct Watch: Decodable, Equatable {
     let until: Int64?
     let stopAfter: UInt32?
     let skipped: UInt64
-    let ending, action, issue: String?
+    let ending, action, issue, access: String?
     let canStop, canCheckIn: Bool?
     var name: String?
 
@@ -194,7 +194,8 @@ struct Watch: Decodable, Equatable {
     }
     func needsReview(_ now: Int64) -> Bool {
         guard action == nil else { return false }
-        return issue != nil || ["retrying", "needs_host", "failed", "uncertain"].contains(phase)
+        return issue != nil || access == "login_required" || access == "source_lost"
+            || ["retrying", "needs_host", "failed", "uncertain"].contains(phase)
             || ending == "failed" || ending == "interrupted" || (reviewAt.map { $0 <= now } ?? false)
     }
 
@@ -221,7 +222,11 @@ struct Watch: Decodable, Equatable {
             default: return (L("Needs review"), .orange)
             }
         }
+        if access == "login_required" { return (L("Sign-in required"), .orange) }
+        if access == "source_lost" { return (L("Window lost"), .orange) }
         if let reviewAt, reviewAt <= now { return (L("Needs review"), .orange) }
+        if access == "waiting_for_inbox" { return (L("Waiting for sign-in"), .blue) }
+        if access == "inbox_returned" { return (L("Inbox available"), .green) }
         if allowsCheckIn(now) { return (L("Your turn"), .blue) }
         switch phase {
         case "armed": return (L("Listening"), .green)
@@ -256,8 +261,20 @@ struct Watch: Decodable, Equatable {
         case "session": return L("Verify the destination session before retrying.")
         default: break
         }
+        if issue == nil {
+            switch access {
+            case "login_required", "waiting_for_inbox":
+                return L("Use the same window to sign in and leave the inbox open.")
+            case "source_lost":
+                return L("Check the original browser window before starting a new watch.")
+            default: break
+            }
+        }
         if needsReview(now) {
             return L("Check the source and session before retrying.")
+        }
+        if access == "inbox_returned" {
+            return L("The inbox is visible again. The unread count may be unchanged.")
         }
         if allowsCheckIn(now) {
             return L("After the manual step, ask the waiting task to check the source again.")

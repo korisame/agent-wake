@@ -173,6 +173,10 @@
 "Unfiltered" = "Sem filtro";
 "Page paused" = "Página em pausa";
 "Counter stalled" = "Contador travado";
+"Sign-in required" = "Login necessário";
+"Window lost" = "Janela perdida";
+"Waiting for sign-in" = "Aguardando login";
+"Inbox available" = "Caixa disponível";
 "Session" = "Sessão";
 "Service offline" = "Serviço offline";
 "Your turn" = "Sua vez";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "Confira o serviço com agent-wake doctor.";
 "Return to the original tab and check its counter." = "Volte à aba original e confira o contador.";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "O título parou de rolar. Confira a caixa de entrada e a sincronização antes de reativar o monitoramento.";
+"Use the same window to sign in and leave the inbox open." = "Faça login na mesma janela e deixe a caixa de entrada aberta.";
+"Check the original browser window before starting a new watch." = "Confira a janela original do navegador antes de iniciar outro monitoramento.";
+"The inbox is visible again. The unread count may be unchanged." = "A caixa de entrada está visível novamente. O número de mensagens não lidas pode continuar o mesmo.";
 "This reader cannot filter routine events." = "Este leitor não consegue filtrar eventos de rotina.";
 "Verify the destination session before retrying." = "Confira a sessão de destino antes de tentar novamente.";
 "Check the source and session before retrying." = "Confira a fonte e a sessão antes de tentar novamente.";

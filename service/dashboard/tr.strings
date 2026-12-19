@@ -173,6 +173,10 @@
 "Unfiltered" = "Filtresiz";
 "Page paused" = "Sayfa duraklatıldı";
 "Counter stalled" = "Sayaç takıldı";
+"Sign-in required" = "Giriş gerekli";
+"Window lost" = "Pencere kayıp";
+"Waiting for sign-in" = "Giriş bekleniyor";
+"Inbox available" = "Gelen kutusu hazır";
 "Session" = "Oturum";
 "Service offline" = "Servis çevrimdışı";
 "Your turn" = "Sıra sizde";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "Servisi agent-wake doctor ile kontrol edin.";
 "Return to the original tab and check its counter." = "İlk sekmeye dönüp sayacı kontrol edin.";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "Başlık artık kaymıyor. İzlemeyi yeniden başlatmadan önce gelen kutusunu ve eşzamanlama durumunu kontrol edin.";
+"Use the same window to sign in and leave the inbox open." = "Aynı pencerede oturum açın ve gelen kutusunu açık bırakın.";
+"Check the original browser window before starting a new watch." = "Yeni bir izleme başlatmadan önce ilk tarayıcı penceresini kontrol edin.";
+"The inbox is visible again. The unread count may be unchanged." = "Gelen kutusu yeniden görünüyor. Okunmamış ileti sayısı değişmemiş olabilir.";
 "This reader cannot filter routine events." = "Bu okuyucu rutin olayları süzemiyor.";
 "Verify the destination session before retrying." = "Tekrar denemeden önce hedef oturumu doğrulayın.";
 "Check the source and session before retrying." = "Yeniden denemeden önce kaynağı ve oturumu kontrol edin.";

@@ -41,6 +41,8 @@ Enable **Menu bar icon** to keep a small status item after closing the window. I
 
 A [stalled scrolling title](web-badge.md#detect-a-frozen-scrolling-title) appears under **Needs review**. Check the inbox directly before rearming. The last known number might be out of date.
 
+For [inboxes with sign-in detection](web-badge.md#resume-an-inbox-after-sign-in), **Sign-in required** indicates a confirmed redirect. **Waiting for sign-in** means the reader is listening for the inbox in the same window. Leave that inbox open after signing in. **Inbox available** confirms the return even if the unread count stayed the same. If you see **Window lost**, check the original browser before registering a replacement. The dashboard receives only the access state. It does not record sign-in details.
+
 ### Start with just the menu bar
 
 With the app closed, start the status item without loading a window or showing a Dock icon.

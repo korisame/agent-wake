@@ -248,6 +248,15 @@ fn row(job: &Job, names: bool, pid: Option<u32>) -> Result<serde_json::Value> {
     } else if names && let Some(case) = &job.case {
         item["name"] = case.as_str().into();
     }
+    // Access is current state only. The history never stores browser details.
+    if let Some(access) = job.access_event()
+        && matches!(
+            job.phase,
+            Phase::Armed | Phase::Dispatching | Phase::Matched | Phase::Queued | Phase::Resumed
+        )
+    {
+        item["access"] = serde_json::to_value(access)?;
+    }
     let issue = match job.fault.as_deref() {
         Some("Mail Reader authorization needed") => Some("mail_access"),
         Some("Mail Reader needs label support or authorized host") => Some("mail_reader"),
@@ -257,7 +266,14 @@ fn row(job: &Job, names: bool, pid: Option<u32>) -> Result<serde_json::Value> {
         _ if job.stalled_counter() && !matches!(job.phase, Phase::Failed | Phase::Uncertain) => {
             Some("counter_stalled")
         }
-        _ if job.phase.active() && job.cursor.badge.is_some_and(|b| !b.available) => Some("page"),
+        _ if job.phase.active()
+            && job
+                .cursor
+                .badge
+                .is_some_and(|b| !b.available && b.access.is_none()) =>
+        {
+            Some("page")
+        }
         _ if job.phase.active()
             && job.phase != Phase::Starting
             && (pid != Some(job.worker)

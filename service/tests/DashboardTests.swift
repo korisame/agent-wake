@@ -10,7 +10,7 @@ enum DashboardTests {
         }
     }
 
-    static func sample(checkIn: Bool = false, stalled: Bool = false) throws -> Snapshot {
+    static func sample(checkIn: Bool = false, stalled: Bool = false, inboxes: Bool = false) throws -> Snapshot {
         let now = CalendarText.now
         func row(_ n: Int, _ source: String, _ phase: String, _ name: String?,
                  target: String = "codex", issue: String? = nil, deadline: Int64? = nil,
@@ -34,7 +34,7 @@ enum DashboardTests {
             }
             return entry
         }
-        let active = [
+        var active = [
             row(1,"whatsapp","armed","project-feedback",deadline:now+6000),
             row(2,"mail_set","armed","registration-confirmation",target:"hermes"),
             row(3,"turn","armed","review",target:"agy",deadline:now+32000),
@@ -44,6 +44,15 @@ enum DashboardTests {
             row(7,"web_badge","armed","support-inbox"),
             row(8,"signal","armed","nightly-build",target:"wait")
         ]
+        if inboxes {
+            let states = ["login_required","waiting_for_inbox","inbox_returned","source_lost"]
+            active = states.enumerated().map { index, access in
+                let phase = access == "waiting_for_inbox" ? "armed" : "dispatching"
+                var inbox = row(index+1,"web_badge",phase,"inbox-\(index+1)",age:1)
+                inbox["access"] = access
+                return inbox
+            }
+        }
         let recent = [
             row(9,"signal","matched",nil,target:"wait",action:"finished"),
             stalled ? row(10,"web_badge","matched",nil,target:"wait",issue:"counter_stalled")
@@ -103,6 +112,11 @@ enum DashboardTests {
             }
             require(strings["Start watch"] != strings["Stop watch"], "ambiguous action in \(tag)")
             require(strings["Listening"] != strings["Queued"], "ambiguous status in \(tag)")
+            let font = NSFont.systemFont(ofSize:12,weight:.medium)
+            for key in ["Sign-in required","Window lost","Waiting for sign-in","Inbox available"] {
+                let width = (strings[key]! as NSString).size(withAttributes:[.font:font]).width
+                require(ceil(width) <= Columns(Dashboard.minimumSize).state.width-27, "truncated access state in \(tag)")
+            }
         }
         require(DashboardText.fill("{1} · {0}", ["50%", "{0}"]) == "{0} · 50%", "literal and reordered arguments")
         require(DashboardText.fill("", []) == "", "empty display")
@@ -157,6 +171,30 @@ enum DashboardTests {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let codexMatched = try decoder.decode(Watch.self, from: codexMatchedData)
+        func inbox(_ access: String, issue: String? = nil) throws -> Watch {
+            var row: [String:Any] = [
+                "id":"11111111-034a-43a3-a492-000000000001", "generation":2,
+                "source":"web_badge", "target":"codex", "access":access,
+                "phase":access == "waiting_for_inbox" ? "armed" : "matched",
+                "since":now-60, "changed":now-10, "at":now-10, "skipped":0
+            ]
+            row["issue"] = issue
+            return try decoder.decode(Watch.self, from: JSONSerialization.data(withJSONObject:row))
+        }
+        let waiting = try inbox("waiting_for_inbox")
+        let login = try inbox("login_required")
+        let lost = try inbox("source_lost")
+        let back = try inbox("inbox_returned")
+        let offline = try inbox("waiting_for_inbox",issue:"listener")
+        require(waiting.live && !waiting.needsReview(now) && waiting.status(now).tone == .blue,
+                "listening for sign-in is a healthy wait")
+        require(login.needsReview(now) && lost.needsReview(now) && login.status(now).text != lost.status(now).text,
+                "a lost window requires a different action")
+        require(!back.needsReview(now) && back.status(now).tone == .green && back.needsReview(now+901),
+                "an inbox return still requires delivery review when stale")
+        require(offline.needsReview(now) && offline.status(now).tone == .orange && offline.note(now) != waiting.note(now),
+                "sign-in cannot mask a listener problem")
+        require([waiting,login,lost,back].allSatisfy { $0.note(now) != nil }, "inbox access guidance")
         let waitMatched = try decoder.decode(Watch.self, from: waitMatchedData)
         let closedCodex = try decoder.decode(Watch.self, from: closedCodexData)
         require(codexMatched.reviewAt == codexMatched.changed + 901, "codex matched review threshold")
@@ -430,6 +468,23 @@ enum DashboardTests {
         board.showFileWait(nil)
         board.apply(nil,failed:true,names:false,menu:false,updated:nil)
         try bitmap(board,"offline",dir)
+        let inboxes = try sample(inboxes:true)
+        for dark in [false,true] {
+            let theme = dark ? "dark" : "light"
+            window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
+            for small in [false,true] {
+                window.setContentSize(small ? Dashboard.minimumSize : Dashboard.initialSize)
+                board.apply(inboxes,failed:false,names:true,menu:false,updated:CalendarText.now)
+                require(board.visible.count == 4,"inbox status rows")
+                try bitmap(board,"inbox-\(theme)-\(small ? "minimum" : "normal")",dir)
+            }
+        }
+        for inbox in inboxes.active {
+            let panel = Detail(inbox,now:CalendarText.now)
+            sheet.setContentSize(panel.bounds.size)
+            sheet.contentView = panel
+            try bitmap(panel,"access-\(inbox.access!)",dir)
+        }
         sheet.close()
         window.close()
         print("AppKit views passed")

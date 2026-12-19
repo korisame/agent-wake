@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Add an optional sign-in origin to web inbox counters. Wake once when sign-in is required and again when the pinned inbox returns, including at the same unread count. Report a lost browser separately after a restart.
+- Add an optional sign-in origin to web inbox counters. Wake once when sign-in is required and again when the pinned inbox returns, including at the same unread count. Report a lost browser separately after a restart. Show each state in the dashboard.
+
+- Preserve active waits and pending deliveries when the installer cannot read either queue.
 
 - Keep `doctor --wait` waiting for listener recovery and active watches still starting, retrying or respawning a dead reader even when unrelated pre-existing `needs_host` watches exist (while stopping immediately once recovery settles), adopt running-listener worker ownership for newly degraded `needs_host` watches (including 4-failure observer degradation), install graceful `SIGTERM`/`SIGINT` cancellation across `host-events`, pre-submission Codex RPCs (`Rpc::open`/`queue_empty`/`resume`/`fork`), `Hermes`/`Agy` pre-spawn setup, `bridge::Peer::start`, and AX startup waits, clear exiting `host-events` reader birth tokens on stop deferral (in a drop guard that runs even on early error) so a live listener never re-dispatches to a dying PID during `Drop for Lease`, release listener leases before shutdown drain, stop spawning new readers mid-shutdown, and retry `EINTR` in `Events::register`.
 

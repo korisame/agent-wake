@@ -56,6 +56,9 @@ fn reboot_reports_a_lost_sign_in_reader_once_without_following_a_reused_pid() ->
     assert_eq!(receipt["state"], "matched");
     assert_eq!(receipt["access"], "source_lost");
     assert_eq!(receipt["counter_available"], false);
+    let dashboard = run(h, &["dashboard"])?;
+    assert_eq!(dashboard["recent"][0]["access"], "source_lost");
+    assert!(!dashboard.to_string().contains("example.org"));
     let state = run(h, &["show", &id])?;
     assert_eq!(state["runtime"]["restored"], 1);
     assert_eq!(state["cursor"]["binding"], old);

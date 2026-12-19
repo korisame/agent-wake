@@ -173,6 +173,10 @@
 "Unfiltered" = "필터 없음";
 "Page paused" = "페이지 일시 정지";
 "Counter stalled" = "카운터 멈춤";
+"Sign-in required" = "로그인 필요";
+"Window lost" = "창을 찾을 수 없음";
+"Waiting for sign-in" = "로그인 대기 중";
+"Inbox available" = "받은 편지함 확인됨";
 "Session" = "세션";
 "Service offline" = "서비스 오프라인";
 "Your turn" = "사용자 차례";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "agent-wake doctor 명령으로 서비스를 확인하세요.";
 "Return to the original tab and check its counter." = "원래 탭으로 돌아가 카운터를 확인하세요.";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "제목 스크롤이 멈췄습니다. 모니터링을 다시 설정하기 전에 받은 편지함과 동기화 상태를 확인하세요.";
+"Use the same window to sign in and leave the inbox open." = "같은 창에서 로그인하고 받은 편지함을 열어 두세요.";
+"Check the original browser window before starting a new watch." = "새 모니터링을 시작하기 전에 원래 브라우저 창을 확인하세요.";
+"The inbox is visible again. The unread count may be unchanged." = "받은 편지함이 다시 표시됩니다. 읽지 않은 메시지 수는 그대로일 수 있습니다.";
 "This reader cannot filter routine events." = "현재 리더는 일상적인 이벤트를 걸러낼 수 없습니다.";
 "Verify the destination session before retrying." = "다시 시도하기 전에 대상 세션을 확인하세요.";
 "Check the source and session before retrying." = "다시 시도하기 전에 소스와 세션을 확인하세요.";

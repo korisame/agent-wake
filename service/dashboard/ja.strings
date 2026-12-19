@@ -173,6 +173,10 @@
 "Unfiltered" = "未フィルタ";
 "Page paused" = "ページ一時停止";
 "Counter stalled" = "カウンター停止";
+"Sign-in required" = "ログインが必要です";
+"Window lost" = "ウインドウ不明";
+"Waiting for sign-in" = "ログイン待ち";
+"Inbox available" = "受信トレイ表示";
 "Session" = "セッション";
 "Service offline" = "サービス停止";
 "Your turn" = "操作待ち";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "agent-wake doctor でサービスを確認してください。";
 "Return to the original tab and check its counter." = "元のタブに戻り、カウンターを確認してください。";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "タイトルのスクロールが止まりました。監視を再設定する前に、受信トレイと同期状態を確認してください。";
+"Use the same window to sign in and leave the inbox open." = "同じウインドウでログインし、受信トレイを開いたままにしてください。";
+"Check the original browser window before starting a new watch." = "新しい監視を開始する前に、元のブラウザウインドウを確認してください。";
+"The inbox is visible again. The unread count may be unchanged." = "受信トレイが再び表示されました。未読件数は変わっていない場合があります。";
 "This reader cannot filter routine events." = "このリーダーでは定型イベントを除外できません。";
 "Verify the destination session before retrying." = "再試行する前に送信先のセッションを確認してください。";
 "Check the source and session before retrying." = "再試行する前に監視元とセッションを確認してください。";

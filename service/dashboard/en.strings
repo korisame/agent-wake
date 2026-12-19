@@ -173,6 +173,10 @@
 "Unfiltered" = "Unfiltered";
 "Page paused" = "Page paused";
 "Counter stalled" = "Counter stalled";
+"Sign-in required" = "Sign-in required";
+"Window lost" = "Window lost";
+"Waiting for sign-in" = "Waiting for sign-in";
+"Inbox available" = "Inbox available";
 "Session" = "Session";
 "Service offline" = "Service offline";
 "Your turn" = "Your turn";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "Check the service with agent-wake doctor.";
 "Return to the original tab and check its counter." = "Return to the original tab and check its counter.";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "The title stopped scrolling. Check the inbox and sync status before rearming.";
+"Use the same window to sign in and leave the inbox open." = "Use the same window to sign in and leave the inbox open.";
+"Check the original browser window before starting a new watch." = "Check the original browser window before starting a new watch.";
+"The inbox is visible again. The unread count may be unchanged." = "The inbox is visible again. The unread count may be unchanged.";
 "This reader cannot filter routine events." = "This reader cannot filter routine events.";
 "Verify the destination session before retrying." = "Verify the destination session before retrying.";
 "Check the source and session before retrying." = "Check the source and session before retrying.";

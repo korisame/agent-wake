@@ -173,6 +173,10 @@
 "Unfiltered" = "Ungefiltert";
 "Page paused" = "Seite pausiert";
 "Counter stalled" = "Zähler hängt";
+"Sign-in required" = "Anmeldung nötig";
+"Window lost" = "Fenster fehlt";
+"Waiting for sign-in" = "Login ausstehend";
+"Inbox available" = "Postfach bereit";
 "Session" = "Sitzung";
 "Service offline" = "Dienst offline";
 "Your turn" = "Du bist dran";
@@ -193,6 +197,9 @@
 "Check the service with agent-wake doctor." = "Prüfe den Dienst mit agent-wake doctor.";
 "Return to the original tab and check its counter." = "Wechsle zum ursprünglichen Tab und prüfe den Zähler.";
 "The title stopped scrolling. Check the inbox and sync status before rearming." = "Der Titel bewegt sich nicht mehr. Prüfe vor dem Neustart der Überwachung den Posteingang und die Synchronisierung.";
+"Use the same window to sign in and leave the inbox open." = "Melde dich im selben Fenster an und lass den Posteingang geöffnet.";
+"Check the original browser window before starting a new watch." = "Prüfe das ursprüngliche Browserfenster, bevor du eine neue Überwachung startest.";
+"The inbox is visible again. The unread count may be unchanged." = "Der Posteingang ist wieder sichtbar. Die Anzahl ungelesener Nachrichten kann gleich geblieben sein.";
 "This reader cannot filter routine events." = "Dieser Leser kann Routineereignisse nicht filtern.";
 "Verify the destination session before retrying." = "Prüfe die Zielsitzung, bevor du es erneut versuchst.";
 "Check the source and session before retrying." = "Prüfe Quelle und Sitzung vor dem nächsten Versuch.";
