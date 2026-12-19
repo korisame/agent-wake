@@ -148,8 +148,11 @@ if [ "$handoff" = yes ];then
   fi
   "$bin" prepare-upgrade
 else
-  [ -z "$(ls -A "$base/pending")" ] && [ -z "$(ls -A "$base/codex-outbox")" ] ||
+  pending=$(ls -Aq "$base/pending") || die 'Cannot inspect active waits'
+  outbox=$(ls -Aq "$base/codex-outbox") || die 'Cannot inspect pending deliveries'
+  if [ -n "$pending" ] || [ -n "$outbox" ]; then
     die 'Active waits or undelivered results, defer update or use upgrade-live'
+  fi
 fi
 if [ "$loaded" = yes ] && [ "$handoff" = no ]; then
   if launchctl print "$scope/$label" | grep -Eq '^[[:space:]]*pid = [0-9]'; then die 'Service still in use'; fi

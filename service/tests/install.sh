@@ -271,6 +271,19 @@ rm "$state/pending/job"
 touch "$state/codex-outbox/report"
 must_fail uninstall
 rm "$state/codex-outbox/report"
+# An unreadable queue must never be treated as an empty one.
+cat > "$scratch/bin/ls" <<'STUB'
+#!/bin/sh
+case "$*" in *"/$UNREADABLE_QUEUE") exit 1;; esac
+exec /bin/ls "$@"
+STUB
+chmod 700 "$scratch/bin/ls"
+for queue in pending codex-outbox; do
+  UNREADABLE_QUEUE=$queue must_fail uninstall
+  test -e "$HOME/registered"
+  cmp "$realbin" "$HOME/.local/bin/agent-wake"
+done
+rm "$scratch/bin/ls"
 echo '# changed' >> "$HOME/Library/LaunchAgents/local.agent-wake.listener.plist"
 must_fail uninstall
 sed -i '' '$d' "$HOME/Library/LaunchAgents/local.agent-wake.listener.plist"
