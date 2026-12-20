@@ -31,6 +31,7 @@ pub(super) struct Route {
     pub model: String,
     pub provider: String,
     pub cost: String,
+    pub included: bool,
     pub pin: Binding,
 }
 
@@ -144,10 +145,18 @@ fn read(home: &Path, cwd: &Path, id: &str, profile: &str, metered: bool) -> Resu
             && Path::new(&directory).canonicalize()? == cwd.canonicalize()?,
         "use the original Hermes session workspace"
     );
-    let included = mode == "subscription_included" && cost == "included";
+    let google_ultra = provider == "google-ai-ultra";
+    let included = (mode == "subscription_included" && cost == "included")
+        || (google_ultra && mode.is_empty() && matches!(cost.as_str(), "estimated" | "included"));
     if provider == "openai-codex" {
         ensure!(
             included && base == "https://chatgpt.com/backend-api/codex",
+            "unexpected subscription endpoint or billing status"
+        );
+    }
+    if google_ultra {
+        ensure!(
+            included && base == "https://generativelanguage.googleapis.com/v1beta",
             "unexpected subscription endpoint or billing status"
         );
     }
@@ -185,6 +194,7 @@ fn read(home: &Path, cwd: &Path, id: &str, profile: &str, metered: bool) -> Resu
         provider,
         model,
         cost,
+        included,
         pin,
     })
 }
@@ -231,7 +241,7 @@ impl Options {
         let route = self.inspect(home, &std::env::current_dir()?, id)?;
         output!(
             "{}",
-            serde_json::json!({"ok":true,"included":route.cost=="included",
+            serde_json::json!({"ok":true,"included":route.included,
             "named_profile":route.pin.profile!="default","invoked":false})
         );
         Ok(())

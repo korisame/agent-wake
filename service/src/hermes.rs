@@ -68,6 +68,7 @@ fn send_with(
         model,
         provider,
         cost,
+        included: _,
         pin,
     }) = session(home, job)
     else {

@@ -148,6 +148,57 @@ fn check_validates_billing_runtime_and_scope_without_invoking_hermes() -> Result
 }
 
 #[test]
+fn google_ai_ultra_subscription_is_recognized_only_with_expected_endpoint_and_billing() -> Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let h = tmp.path().canonicalize()?;
+    let id = sid();
+    let db = seed(&h, &id)?;
+    let check = &[
+        "hermes-check",
+        "--session",
+        &id,
+        "--hermes-profile",
+        "reviewer",
+        "--hermes-provider",
+        "google-ai-ultra",
+    ][..];
+    db.execute_batch(
+        "UPDATE sessions SET billing_provider='google-ai-ultra',
+            billing_base_url='https://generativelanguage.googleapis.com/v1beta',
+            billing_mode=NULL, cost_status='estimated';",
+    )?;
+    let ok = run(&h, check)?;
+    ensure!(ok["ok"] == true && ok["included"] == true && ok["invoked"] == false);
+    db.execute_batch(
+        "UPDATE sessions SET billing_mode='subscription_included', cost_status='included';",
+    )?;
+    let ok_explicit = run(&h, check)?;
+    ensure!(ok_explicit["ok"] == true && ok_explicit["included"] == true);
+    let rejects = |args: &[&str]| -> Result<()> {
+        let out = command(&h, args).output()?;
+        ensure!(!out.status.success() && out.stdout.is_empty());
+        Ok(())
+    };
+    for (field, raw) in [
+        ("billing_base_url", "https://evil.example.invalid/v1beta"),
+        ("billing_mode", "api_key"),
+        ("cost_status", "actual"),
+        ("cost_status", "unknown"),
+    ] {
+        db.execute_batch(
+            "UPDATE sessions SET billing_base_url='https://generativelanguage.googleapis.com/v1beta',
+                billing_mode=NULL, cost_status='estimated';",
+        )?;
+        db.execute(&format!("UPDATE sessions SET {field}=?1"), [raw])?;
+        rejects(check)?;
+        rejects(&[check, &["--hermes-allow-metered"]].concat())?;
+    }
+    ensure!(!h.join("invocations").exists());
+    Ok(())
+}
+
+#[test]
 fn alternate_profile_rearm_and_delivery_are_bound_to_the_same_session() -> Result<()> {
     for mode in ["included", "other", "changed", "duplicate", "metered"] {
         let tmp = tempfile::tempdir()?;
