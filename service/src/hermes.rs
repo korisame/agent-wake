@@ -16,6 +16,12 @@ fn trigger(ending: Option<Ending>) -> &'static str {
         _ => "Agent Wake",
     }
 }
+/// `google-ai-ultra` is provided by Hermes's `google` plugin, which `--safe-mode`
+/// skips. Only omit `--safe-mode` on a dedicated non-default profile while keeping
+/// `--toolsets todo`, session/workspace pinning, and receipt verification.
+fn needs_safe_mode(provider: &str, profile: &str) -> bool {
+    !(provider == "google-ai-ultra" && profile != "default")
+}
 mod binding;
 pub use agent_wake::turn::hermes_id as identity;
 use binding::session;
@@ -96,6 +102,21 @@ fn send_with(
     if stopping() {
         return Ok(Defer);
     }
+    let mut launch_args = vec!["--profile", pin.profile()];
+    if needs_safe_mode(&provider, pin.profile()) {
+        launch_args.push("--safe-mode");
+    }
+    launch_args.extend([
+        "--provider",
+        &provider,
+        "--model",
+        &model,
+        "--toolsets",
+        "todo",
+        "--resume",
+        &job.session,
+        "--in",
+    ]);
     let Ok(mut child) = Command::new(watchdog)
         .current_dir(&job.cwd)
         .env_clear()
@@ -110,20 +131,7 @@ fn send_with(
         .env("HERMES_HOME", hermes_home)
         .args(["-k", "10", "900"])
         .arg(hermes_cli)
-        .args([
-            "--profile",
-            pin.profile(),
-            "--safe-mode",
-            "--provider",
-            &provider,
-            "--model",
-            &model,
-            "--toolsets",
-            "todo",
-            "--resume",
-            &job.session,
-            "--in",
-        ])
+        .args(launch_args)
         .arg(&job.cwd)
         .arg("--usage-file")
         .arg(&receipt)
@@ -184,6 +192,14 @@ mod tests {
             "Agent Wake [interrupted]"
         );
         assert_eq!(trigger(Some(Ending::Failed)), "Agent Wake [failed]");
+    }
+    #[test]
+    fn safe_mode_omitted_only_for_google_ai_ultra_on_named_profile() {
+        assert!(needs_safe_mode("openai-codex", "default"));
+        assert!(needs_safe_mode("openai-codex", "wake"));
+        assert!(needs_safe_mode("fixture", "reviewer"));
+        assert!(needs_safe_mode("google-ai-ultra", "default"));
+        assert!(!needs_safe_mode("google-ai-ultra", "wake"));
     }
     #[test]
     fn exact_id_and_subscription_completion_required() {

@@ -156,6 +156,10 @@ fn read(home: &Path, cwd: &Path, id: &str, profile: &str, metered: bool) -> Resu
     }
     if google_ultra {
         ensure!(
+            profile != "default",
+            "google-ai-ultra requires a dedicated Hermes profile (e.g. --hermes-profile wake) because --safe-mode disables plugins"
+        );
+        ensure!(
             included && base == "https://generativelanguage.googleapis.com/v1beta",
             "unexpected subscription endpoint or billing status"
         );
