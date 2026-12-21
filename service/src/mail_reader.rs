@@ -72,7 +72,7 @@ fn listen(home: &Path, stream: &mut UnixStream, mut q: Query) -> Result<()> {
             ipc::send(
                 stream,
                 &Reply::Snapshot {
-                    cursor: q.cursor.clone(),
+                    cursor: Box::new(q.cursor.clone()),
                     hit,
                 },
             )?;

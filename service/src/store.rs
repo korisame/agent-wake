@@ -406,6 +406,7 @@ impl Store {
                 Source::CodexUsage { .. }
                     | Source::Arrival(_)
                     | Source::LogLine(_)
+                    | Source::HttpJson(_)
                     | Source::Turn(_)
                     | Source::Handoff(_)
                     | Source::WebBadge(_)

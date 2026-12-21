@@ -127,6 +127,7 @@ struct Watch: Decodable, Equatable {
         case "process": return .process
         case "handoff", "check_in": return .handoff
         case "web_badge": return .web
+        case "http_json": return .web
         case "turn": return .agents
         case "signal": return .signal
         case "codex_usage", "agy_usage": return .usage
@@ -150,6 +151,7 @@ struct Watch: Decodable, Equatable {
         case "handoff": return L("Manual step")
         case "check_in": return L("Check-in")
         case "web_badge": return L("Web counter")
+        case "http_json": return L("HTTP JSON")
         case "window_badge": return L("App counter")
         default: return group.label
         }

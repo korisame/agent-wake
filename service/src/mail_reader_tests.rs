@@ -58,7 +58,7 @@ fn next(stream: &mut UnixStream) -> Result<(Cursor, bool)> {
         anyhow::bail!("missing reader snapshot")
     };
     ensure!(!serde_json::to_string(&cursor)?.contains("never-export-this-text"));
-    Ok((cursor, hit))
+    Ok((*cursor, hit))
 }
 
 #[test]

@@ -88,9 +88,10 @@ impl Peer {
         if !self.initial && !ipc::ready(&self.stream)? {
             return Ok(false);
         }
-        let Reply::Snapshot { mut cursor, hit } = ipc::receive(&mut self.stream)? else {
+        let Reply::Snapshot { cursor, hit } = ipc::receive(&mut self.stream)? else {
             bail!("Mail Reader unavailable")
         };
+        let mut cursor = *cursor;
         // A pre-filter reader returns all matches. Preserve the original policy
         // and surface the degraded mode instead of losing a potentially useful event.
         if !self.quiet {
@@ -163,7 +164,7 @@ mod tests {
         ipc::send(
             &mut client,
             &Reply::Snapshot {
-                cursor: proposed,
+                cursor: Box::new(proposed),
                 hit,
             },
         )?;

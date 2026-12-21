@@ -544,7 +544,9 @@ impl Job {
         let (old, new) = (&self.cursor, &requested.cursor);
         match self.source {
             Source::Process { .. } | Source::Handoff(_) => old == new,
-            Source::Arrival(_) | Source::LogLine(_) => old.binding == new.binding,
+            Source::Arrival(_) | Source::LogLine(_) | Source::HttpJson(_) => {
+                old.binding == new.binding
+            }
             Source::AppAlert(_) => {
                 old.stamp == new.stamp && (old.binding == "0" || old.binding == new.binding)
             }
@@ -625,6 +627,9 @@ impl Job {
         if let Source::LogLine(rule) = &self.source {
             rule.validate()?;
         }
+        if let Source::HttpJson(rule) = &self.source {
+            rule.validate()?;
+        }
         if let Source::WebBadge(rule) = &self.source {
             rule.validate()?;
         }
@@ -686,6 +691,7 @@ impl Job {
                     self.source,
                     Source::Arrival(_)
                         | Source::LogLine(_)
+                        | Source::HttpJson(_)
                         | Source::Turn(_)
                         | Source::Signal { .. }
                 ) {
@@ -693,7 +699,7 @@ impl Job {
                 } else {
                     limit == 1
                 },
-                "--stop-after above 1 requires arrival, log-line, turn, signal, whatsapp, beeper, beeper-requests, mail or mail-set"
+                "--stop-after above 1 requires arrival, log-line, http-json, turn, signal, whatsapp, beeper, beeper-requests, mail or mail-set"
             );
         }
         if let Some(q) = &self.delivery {

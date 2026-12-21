@@ -21,7 +21,7 @@ pub enum Reply {
     Ready,
     ReadyLabels,
     ReadyQuiet,
-    Snapshot { cursor: Cursor, hit: bool },
+    Snapshot { cursor: Box<Cursor>, hit: bool },
     Denied,
     Unavailable,
 }

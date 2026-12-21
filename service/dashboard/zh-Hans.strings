@@ -161,6 +161,7 @@
 "Manual step" = "手动步骤";
 "Check-in" = "手动确认";
 "Web counter" = "网页计数器";
+"HTTP JSON" = "HTTP JSON";
 "App counter" = "应用计数器";
 "Source failed" = "来源出错";
 "Interrupted" = "已中断";

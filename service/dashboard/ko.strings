@@ -161,6 +161,7 @@
 "Manual step" = "수동 단계";
 "Check-in" = "수동 확인";
 "Web counter" = "웹 카운터";
+"HTTP JSON" = "HTTP JSON";
 "App counter" = "앱 카운터";
 "Source failed" = "소스 오류";
 "Interrupted" = "중단됨";

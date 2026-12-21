@@ -161,6 +161,7 @@
 "Manual step" = "Étape manuelle";
 "Check-in" = "Contrôle manuel";
 "Web counter" = "Compteur web";
+"HTTP JSON" = "HTTP JSON";
 "App counter" = "Compteur d’app";
 "Source failed" = "Erreur source";
 "Interrupted" = "Interrompue";

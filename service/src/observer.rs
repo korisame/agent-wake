@@ -172,6 +172,17 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         {
             delay = delay.min(i64::from(n));
         }
+        if let Source::HttpJson(rule) = &j.source {
+            let wait = rule.remaining_seconds(&j.cursor, time);
+            if wait > 0 {
+                ev.wait(Duration::from_secs(wait.min(until - time) as u64))?;
+                if listener::stopping() {
+                    break;
+                }
+                continue;
+            }
+            delay = delay.min(rule.interval as i64);
+        }
         let read_started = Instant::now();
         let observed = (|| -> Result<bool> {
             if let Source::Arrival(rule) = &j.source {
@@ -313,6 +324,30 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
                 j.reader = None;
                 j.runtime.birth = None;
                 j.fault = Some("log continuity unavailable, review before a fresh watch".into());
+            }
+            Err(e) if matches!(j.source, Source::HttpJson(_)) => {
+                j.cursor = before.cursor.clone();
+                j.generation = before.generation;
+                if agent_wake::http_json::is_permanent(&e) {
+                    j.phase = if until <= now() {
+                        Phase::Expired
+                    } else {
+                        Phase::Failed
+                    };
+                    j.reader = None;
+                    j.runtime.birth = None;
+                    j.fault = Some("http-json configuration or policy rejected".into());
+                } else {
+                    let backoff = [60, 300, 900, 3600]
+                        .get(j.attempts)
+                        .copied()
+                        .unwrap_or(3600);
+                    j.phase = Phase::Retrying;
+                    j.fault = Some("http-json transient fetch error".into());
+                    j.attempts = j.attempts.saturating_add(1);
+                    j.retry = now() + backoff;
+                    delay = delay.min(backoff);
+                }
             }
             Err(_) if j.needs_original_page() => {
                 j.phase = if until <= now() {

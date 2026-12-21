@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod arrival;
 pub mod events;
 pub mod handoff;
+pub mod http_json;
 pub mod ipc;
 mod journal;
 pub mod log_line;

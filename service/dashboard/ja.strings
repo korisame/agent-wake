@@ -161,6 +161,7 @@
 "Manual step" = "手動操作";
 "Check-in" = "手動確認";
 "Web counter" = "ウェブの件数";
+"HTTP JSON" = "HTTP JSON";
 "App counter" = "アプリの件数";
 "Source failed" = "監視元エラー";
 "Interrupted" = "中断";

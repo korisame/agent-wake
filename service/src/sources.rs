@@ -59,6 +59,8 @@ pub enum Source {
     File { path: PathBuf },
     /// A new, complete line with a public marker in one append-only log.
     LogLine(crate::log_line::LogLine),
+    /// A public HTTPS JSON endpoint polled at a bounded interval via curl.
+    HttpJson(crate::http_json::HttpJson),
     /// A new, stable file in one folder when the final filename is unknown.
     Arrival(crate::arrival::Arrival),
     /// A new or changed non-empty regular file, after a quiet interval.
@@ -134,6 +136,8 @@ pub struct Cursor {
     pub quiet: Option<Box<crate::quiet::Quiet>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<crate::turn::Ending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Box<crate::http_json::Checkpoint>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, ValueEnum)]
 pub enum App {
@@ -302,6 +306,7 @@ impl Source {
             Self::Whatsapp { .. } => "whatsapp",
             Self::File { .. } => "file",
             Self::LogLine(_) => "log_line",
+            Self::HttpJson(_) => "http_json",
             Self::Artifact { .. } => "artifact",
             Self::Arrival(_) => "arrival",
             Self::Turn(_) => "turn",
@@ -355,6 +360,7 @@ impl Source {
             Self::MailSet(filter) => filter.normalize()?,
             Self::Arrival(rule) => rule.normalize()?,
             Self::LogLine(rule) => rule.normalize()?,
+            Self::HttpJson(rule) => rule.normalize()?,
             Self::AppAlert(alert) => alert.normalize()?,
             Self::Whatsapp { chat_key } => crate::whatsapp::normalize(chat_key)?,
             Self::BeeperRequests { account } => crate::requests::validate(account)?,
@@ -470,6 +476,9 @@ impl Source {
         if let Self::LogLine(rule) = self {
             return rule.snapshot();
         }
+        if let Self::HttpJson(rule) = self {
+            return rule.snapshot();
+        }
         if let Self::Arrival(rule) = self {
             return rule.snapshot();
         }
@@ -541,6 +550,7 @@ impl Source {
             Self::Signal { .. } | Self::CheckIn { .. } | Self::AgyUsage { .. } => Ok(emitted),
             Self::AppAlert(alert) => alert.check(home, cur, since),
             Self::LogLine(rule) => rule.check(cur),
+            Self::HttpJson(rule) => rule.check(cur),
             Self::Whatsapp { chat_key } => crate::whatsapp::check(home, chat_key, cur, since),
             Self::Turn(turn) => turn.check(home, cur),
             Self::Process { pid } => crate::process::departed(*pid, cur),

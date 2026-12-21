@@ -242,6 +242,12 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
                         parent_alive(parent_pid)?;
                         Ok(interrupted() || Instant::now() >= deadline)
                     })?
+                } else if let Source::HttpJson(rule) = &source {
+                    if rule.remaining_seconds(&cursor, now()) > 0 {
+                        false
+                    } else {
+                        rule.check(&mut cursor)?
+                    }
                 } else {
                     source.check(home, &mut cursor, since, false)?
                 }
@@ -284,6 +290,10 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
             && let Some(n) = filter.reconcile_seconds
         {
             limit = limit.min(Duration::from_secs(u64::from(n)));
+        }
+        if let Source::HttpJson(rule) = &source {
+            let wait = rule.remaining_seconds(&cursor, now());
+            limit = limit.min(Duration::from_secs(wait.max(1) as u64));
         }
         if sqlite && settle {
             limit = limit.min(Duration::from_millis(100));
