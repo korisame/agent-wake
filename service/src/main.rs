@@ -17,6 +17,7 @@ mod dashboard;
 mod deadline;
 mod dispatch;
 mod duration;
+mod evolution;
 mod health;
 mod listen;
 mod listener;
@@ -63,6 +64,11 @@ enum Action {
     CodexDelivery {
         #[arg(value_enum)]
         mode: Option<codex::Delivery>,
+    },
+    /// Manage the local evolution preference (`ask`, `auto`, or `off`) and deduplicated gap keys.
+    Evolution {
+        #[command(subcommand)]
+        action: Option<evolution::Command>,
     },
     /// Inspect local results. Acknowledge only an exact, reviewed report.
     CodexResults {
@@ -974,6 +980,7 @@ fn main() -> Result<()> {
                 serde_json::to_string(&codex::delivery(&store, mode)?)?
             );
         }
+        Action::Evolution { action } => return evolution::run(&store, action),
         Action::AgyFollow(options) => return agy_usage::follow(&store, options),
         Action::AgySample { id, generation } => return agy_usage::run(&store, id, generation),
         Action::Dashboard { names, history } => return dashboard::run(&store, names, history),

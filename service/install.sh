@@ -184,6 +184,25 @@ if [ "$action" = install ]; then
   launchctl bootstrap "$scope" "$plist"
   registered_here
   "$exe" --version
+  if [ ! -e "$base/evolution.json" ]; then
+    if [ "$handoff" = no ] && [ "${AGENT_WAKE_NONINTERACTIVE:-0}" != 1 ] && [ -t 0 ] && [ -t 1 ]; then
+      printf '%s\n' \
+        'When an agent hits a gap Agent Wake does not yet handle, how should it proceed?' \
+        '  [1] ask  - ask once per gap before proposing a fix (default)' \
+        '  [2] auto - apply safe local reversible fixes without asking (never public pushes/TCC/auth)' \
+        '  [3] off  - do not propose or apply improvements'
+      printf 'Choice [1/2/3, default 1]: '
+      evo_choice=''
+      IFS= read -r evo_choice || :
+      case "$evo_choice" in
+        2|auto|AUTO) "$exe" evolution set auto >/dev/null ;;
+        3|off|OFF) "$exe" evolution set off >/dev/null ;;
+        *) "$exe" evolution set ask >/dev/null ;;
+      esac
+    else
+      echo 'Evolution preference: ask (default). Change with: agent-wake evolution set ask|auto|off'
+    fi
+  fi
   echo 'For the optional macOS app with a local 100-entry archive, run sh packaging/dashboard.sh install.'
   echo 'For optional skill links, run sh packaging/skill.sh agents plan --table or substitute codex, agy, claude or hermes.'
 else

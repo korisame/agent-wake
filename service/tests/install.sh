@@ -12,6 +12,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch/test user"
 export CARGO_TARGET_DIR="$scratch/build"
+export AGENT_WAKE_NONINTERACTIVE=1
 mkdir -p "$HOME" "$scratch/bin" "$CARGO_TARGET_DIR/release"
 cp "$realbin" "$CARGO_TARGET_DIR/release/agent-wake"
 cp "$reader" "$CARGO_TARGET_DIR/release/agent-wake-mail-reader"

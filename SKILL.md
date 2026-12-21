@@ -28,6 +28,13 @@ For Codex Desktop in-app browser add `--codex-iab`. Once `armed`, ask only for t
 - `agent-wake mcp --id "$ID" --generation "$GEN"` exposes one existing `wait` generation as a read-only MCP tool.
 - `handoff` observes macOS browser windows only (not native iOS app PIN/login screens).
 
+**4. Improvement loop (`evolution`):**
+When you hit a reusable gap Agent Wake does not yet handle (short lowercase slug, no URLs/emails/paths/data), check `~/.local/bin/agent-wake evolution gap <slug>`:
+- `ask` (default): run with `--record` so each gap is proposed at most once.
+- `auto`: apply only safe, local, reversible improvements (docs, skill links, read-only hints/adapters, tests, or a local branch), then record `--record --status handled` and note it in one line.
+- `off`: skip proposals and edits.
+- Hard boundary in every mode: never auto-push to a public repo, alter macOS/TCC permissions, touch credentials/auth, or weaken daemon security.
+
 ## Se questa skill si apre da sola in Codex
 
 Un risveglio diretto apre un turno ordinario. Prima di scrivere valuta in silenzio il caso. Evita messaggi di avanzamento e ricevute. Nel desktop `DONT_NOTIFY`, `NOTIFY`, `NO_REPLY` e segnaposto sono testo visibile. Non scriverli. Solo gli heartbeat che dichiarano quel protocollo lo interpretano. Per la routine riconoscibile evita a monte il turno come descritto in **Eventi di routine**.
