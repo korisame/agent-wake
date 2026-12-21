@@ -4,6 +4,30 @@ description: Wait for events on macOS, resume an exact session or use wait_for_e
 ---
 
 <!-- agent-wake:skill-event-v1 -->
+## Quick card (run before asking a human to reply "done")
+
+**1. Manual browser sign-in, CAPTCHA or 2FA (`handoff`, macOS):**
+When a browser tool reports an auth gate (or `/login`, `/signin`, password field, CAPTCHA) and you have the browser PID, exact HTTPS origin and a known public return control:
+
+```sh
+~/.local/bin/agent-wake handoff-check --pid "$PID" --origin "https://example.org" --ready "Open project"
+# Target: --target codex | --target agy --session <CONVERSATION_ID> | --target wait
+~/.local/bin/agent-wake watch --target wait handoff --pid "$PID" --origin "https://example.org" --ready "Open project"
+~/.local/bin/agent-wake show "$ID"   # confirm state: armed
+```
+
+For Codex Desktop in-app browser add `--codex-iab`. Once `armed`, ask only for the human step (do not ask them to reply "done"). On return, run `handoff-verify "$ID" --generation "$GEN"`, check the real page, then `finish "$ID" --generation "$GEN"`.
+
+**2. Common event waits:**
+- **Mail:** save `mark=$(~/.local/bin/agent-wake mark mail)` before sending, then `watch --target <T> --after "$mark" mail --mailbox "$BOX" --from "$ADDR"`.
+- **Beeper:** save `mark=$(~/.local/bin/agent-wake mark beeper)`, then `watch --target <T> --after "$mark" beeper --account "$ACC" --chat "$CHAT"`.
+- **Controlled build/job:** arm `watch --target <T> signal "$JOB"` first, then emit `emit "$ID" --generation "$GEN" --exit-code $?`.
+
+**3. Target notes and limits:**
+- If your runtime does not expose its conversation ID as a shell env var, read it from the session prompt and pass `--target agy --session <UUID>`, or use `--target wait` with `await`.
+- `agent-wake mcp --id "$ID" --generation "$GEN"` exposes one existing `wait` generation as a read-only MCP tool.
+- `handoff` observes macOS browser windows only (not native iOS app PIN/login screens).
+
 ## Se questa skill si apre da sola in Codex
 
 Un risveglio diretto apre un turno ordinario. Prima di scrivere valuta in silenzio il caso. Evita messaggi di avanzamento e ricevute. Nel desktop `DONT_NOTIFY`, `NOTIFY`, `NO_REPLY` e segnaposto sono testo visibile. Non scriverli. Solo gli heartbeat che dichiarano quel protocollo lo interpretano. Per la routine riconoscibile evita a monte il turno come descritto in **Eventi di routine**.
