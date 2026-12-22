@@ -174,17 +174,16 @@ pub(super) fn host_events(store: Store, id: String) -> Result<()> {
         }
         if let Source::HttpJson(rule) = &j.source {
             let wait = rule.remaining_seconds(&j.cursor, time);
-            if wait > 0 {
-                ev.wait(Duration::from_secs(wait.min(until - time) as u64))?;
-                if listener::stopping() {
-                    break;
-                }
-                continue;
-            }
-            delay = delay.min(rule.interval as i64);
+            delay = delay.min(if wait > 0 { wait } else { rule.interval as i64 });
         }
         let read_started = Instant::now();
         let observed = (|| -> Result<bool> {
+            if let Source::HttpJson(rule) = &j.source {
+                if rule.remaining_seconds(&j.cursor, time) > 0 {
+                    return Ok(false);
+                }
+                return rule.check(&mut j.cursor);
+            }
             if let Source::Arrival(rule) = &j.source {
                 return candidates.arrival(rule, j.generation, &mut j.cursor, &mut ev);
             }
