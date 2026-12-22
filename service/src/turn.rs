@@ -13,6 +13,45 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// A foreground receipt must be a new, visible assistant message in this
+/// exact rollout. Tool echoes, user quotes and later turns cannot acknowledge it.
+pub fn codex_receipt(home: &Path, session: &str, after: &Cursor, expected: &str) -> Result<bool> {
+    let path = usage::path(home, session, &after.binding)?;
+    let mut cursor = after.clone();
+    let mut found = false;
+    journal::follow(&path, &mut cursor, 64 * 1024, |entry, _| {
+        if !entry.maybe_has(b"message") && !entry.maybe_has(b"event_msg") {
+            return Ok(false);
+        }
+        let Some(row) = entry.decode::<serde_json::Value>()? else {
+            return Ok(false);
+        };
+        let p = &row["payload"];
+        if row["type"] == "event_msg"
+            && matches!(
+                p["type"].as_str(),
+                Some("task_complete" | "turn_aborted" | "task_started")
+            )
+        {
+            return Ok(true);
+        }
+        found = row["type"] == "response_item"
+            && p["type"] == "message"
+            && p["role"] == "assistant"
+            && p["status"] == "completed"
+            && matches!(p["phase"].as_str(), Some("commentary" | "final_answer"))
+            && p["content"].as_array().is_some_and(|parts| {
+                parts.len() == 1
+                    && parts[0]["type"] == "output_text"
+                    && parts[0]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.trim() == expected.trim())
+            });
+        Ok(found)
+    })?;
+    Ok(found)
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Harness {

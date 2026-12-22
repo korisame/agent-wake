@@ -1026,6 +1026,16 @@ fn final_result(queued: bool) -> Result<()> {
 #[test]
 #[ignore = "optional, needs installed Codex CLI with app-server support"]
 fn background_publication_wakes_promptly_after_long_busy_turn() -> Result<()> {
+    delayed_publication(false)
+}
+
+#[test]
+#[ignore = "optional, needs installed Codex CLI with app-server support"]
+fn background_publication_wakes_when_desktop_releases_after_turn() -> Result<()> {
+    delayed_publication(true)
+}
+
+fn delayed_publication(retain_writer: bool) -> Result<()> {
     let (_tmp, home, cli, listener) = fixture()?;
     let (send, receive) = mpsc::channel();
     let model = thread::spawn(move || -> Result<()> {
@@ -1072,9 +1082,17 @@ fn background_publication_wakes_promptly_after_long_busy_turn() -> Result<()> {
     held.unlock()?;
     drop(held);
 
-    let freed = Instant::now();
     reply(human)?;
     desktop.completed(&turn)?;
+    if retain_writer {
+        // The real desktop retains the lock after recording task_complete.
+        // Allow the post-completion retry to back off with no more turn events.
+        thread::sleep(Duration::from_secs(10));
+        desktop.empty(&tid)?;
+        assert_eq!(fs::read_dir(&outbox)?.count(), 1);
+        assert!(receive.try_recv().is_err());
+    }
+    let freed = Instant::now();
     drop(desktop);
     let publish_stream = next("PROMPT_WAKE_RESULT")?;
     assert!(

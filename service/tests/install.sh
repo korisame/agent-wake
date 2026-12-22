@@ -43,12 +43,23 @@ cat > "$scratch/bin/launchctl" <<'STUB'
 #!/bin/sh
 set -eu
 case "$1" in
- print) test -f "$HOME/registered" && cat "$HOME/registered" ;;
+ print)
+ if [ -e "$HOME/stopping" ]; then
+   cat "$HOME/registered"
+   rm "$HOME/stopping" "$HOME/registered"
+   exit 0
+ fi
+ test -f "$HOME/registered" && cat "$HOME/registered" ;;
  bootstrap)
  if [ -e "$HOME/reject" ]; then rm "$HOME/reject"; exit 1;fi
  test ! -f "$HOME/registered"
  printf 'program = %s/.local/bin/agent-wake\n' "$HOME" > "$HOME/registered";;
- bootout) rm "$HOME/registered";;
+ bootout)
+ if [ -e "$HOME/delayed-exit" ]; then
+   mv "$HOME/delayed-exit" "$HOME/stopping"
+ else
+   rm "$HOME/registered"
+ fi;;
  *) exit 5;;
 esac
 STUB
@@ -252,7 +263,10 @@ test ! -e "$HOME/reject"
 test -e "$HOME/registered"
 cmp "$realbin" "$HOME/.local/bin/agent-wake"
 shasum -c "$state/install.sha256"
+touch "$HOME/delayed-exit"
 install_service upgrade-live
+test ! -e "$HOME/stopping"
+test -e "$HOME/registered"
 test "$(plutil -extract ProcessType raw "$plist")" = Standard
 test "$(plutil -extract QueueDirectories.1 raw "$plist")" = "$state/codex-outbox"
 install_service upgrade-live > "$scratch/repeat.log"

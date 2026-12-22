@@ -250,6 +250,8 @@ struct Report {
     id: String,
     generation: u32,
     answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offered: Option<Cursor>,
 }
 
 // An interrupted delivery is intentionally not replayed. Keep a private,
@@ -347,6 +349,7 @@ fn publish(store: &Store, job: &Job, answer: &str, mode: Delivery) -> Result<()>
         id: job.id.clone(),
         generation: job.generation,
         answer: answer.to_owned(),
+        offered: None,
     })?;
     ensure!(
         report.len() <= 262_144,
@@ -484,10 +487,9 @@ enum Post {
     Review,
 }
 
-pub(crate) fn deliver_report(store: &Store, queued: &QueuedReport) -> Result<()> {
-    if listener::stopping() {
-        return Ok(());
-    }
+fn locked_report(store: &Store, queued: &QueuedReport) -> Result<Option<(store::Guard, Report)>> {
+    // Serialize opening the inode with a foreground offer's atomic replacement.
+    let _state = store.lock("state.lock")?;
     let path = outbox(store).join(&queued.id);
     let file = match File::options()
         .read(true)
@@ -495,11 +497,11 @@ pub(crate) fn deliver_report(store: &Store, queued: &QueuedReport) -> Result<()>
         .open(&path)
     {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     if !store::try_lock_exclusive(&file)? {
-        return Ok(());
+        return Ok(None);
     }
     let file = store::Guard::new(file);
     let report: Report = Store::read_json(&path)?;
@@ -508,6 +510,74 @@ pub(crate) fn deliver_report(store: &Store, queued: &QueuedReport) -> Result<()>
             && queued.id == event_id(&report.session, &report.id, report.generation),
         "invalid result binding"
     );
+    Ok(Some((file, report)))
+}
+
+fn received(store: &Store, queued: &QueuedReport, report: &Report) -> Result<bool> {
+    let Some(after) = &report.offered else {
+        return Ok(false);
+    };
+    if !agent_wake::turn::codex_receipt(&store.home, &report.session, after, &report.answer)? {
+        return Ok(false);
+    }
+    let _state = store.lock("state.lock")?;
+    fs::remove_file(outbox(store).join(&queued.id))?;
+    File::open(outbox(store))?.sync_all()?;
+    Ok(true)
+}
+
+/// Cooperate with an active owner without taking its writer, steering the
+/// turn or creating a queue entry. Reading alone never consumes the answer.
+pub(crate) fn receive_report(store: &Store, session: &str) -> Result<Value> {
+    uuid(session)?;
+    let Some(queued) = queued_reports(store, false)?
+        .into_iter()
+        .find(|q| q.session == session)
+    else {
+        return Ok(json!({"state":"empty"}));
+    };
+    let Some((_file, mut report)) = locked_report(store, &queued)? else {
+        return Ok(json!({"state":"busy"}));
+    };
+    if report.offered.is_some() {
+        let state = if received(store, &queued, &report)? {
+            "confirmed"
+        } else {
+            "pending"
+        };
+        return Ok(json!({"state":state,"ticket":queued.id}));
+    }
+    let turn = agent_wake::turn::Turn {
+        harness: agent_wake::turn::Harness::Codex,
+        from_session: session.to_owned(),
+        from_profile: None,
+        transcript: None,
+    };
+    report.offered = Some(turn.snapshot(&store.home)?);
+    let bytes = serde_json::to_vec(&report)?;
+    ensure!(
+        bytes.len() <= 262_144,
+        "report too large for foreground receipt"
+    );
+    let mut tmp = tempfile::NamedTempFile::new_in(&store.root)?;
+    tmp.write_all(&bytes)?;
+    // Keep the original FIFO position and expiry, including after a restart.
+    tmp.as_file().set_modified(queued.created)?;
+    tmp.as_file().sync_all()?;
+    let _state = store.lock("state.lock")?;
+    tmp.persist(outbox(store).join(&queued.id))?;
+    File::open(outbox(store))?.sync_all()?;
+    Ok(json!({"state":"offered","ticket":queued.id,"result":report.answer}))
+}
+
+pub(crate) fn deliver_report(store: &Store, queued: &QueuedReport) -> Result<()> {
+    if listener::stopping() {
+        return Ok(());
+    }
+    let Some((file, report)) = locked_report(store, queued)? else {
+        return Ok(());
+    };
+    let path = outbox(store).join(&queued.id);
     let window = Duration::from_secs(24 * 60 * 60);
     let left = window.saturating_sub(queued.created.elapsed().unwrap_or_default());
     let outcome = post(store, queued, &report, left);
@@ -542,6 +612,9 @@ fn post_with(
 ) -> Result<Post> {
     if stopping() {
         return Ok(Post::Retry);
+    }
+    if received(store, queued, report)? {
+        return Ok(Post::Delivered);
     }
     let answer = &report.answer;
     let message = format!(
@@ -602,6 +675,10 @@ fn post_with(
     }
     if stopping() {
         return Ok(Post::Retry);
+    }
+    // The active owner could have finished between the first check and resume.
+    if received(store, queued, report)? {
+        return Ok(Post::Delivered);
     }
     let local = promote(store, &queued.id)?;
     rpc.allow_turn(Instant::now() + Duration::from_secs(120));
@@ -695,6 +772,68 @@ mod tests {
         ack(watch.session.clone())?;
         assert!(pending_reports(&store)?.is_empty());
         assert!(ack(watch.session.clone()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn active_owner_receipt_needs_new_visible_output_in_the_original_session() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().canonicalize()?)?;
+        let watch = job();
+        let session = &watch.session;
+        let dir = store.home.join(".codex/sessions");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("rollout-test-{session}.jsonl"));
+        let mut log = File::create(&path)?;
+        let db = rusqlite::Connection::open(store.home.join(".codex/state_5.sqlite"))?;
+        db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER, rollout_path TEXT);")?;
+        db.execute(
+            "INSERT INTO threads VALUES(?1,0,?2)",
+            [session.as_str(), path.to_str().unwrap()],
+        )?;
+        let message = |role: &str, phase: &str, text: &str| {
+            json!({"type":"response_item",
+            "payload":{"type":"message","role":role,"status":"completed","phase":phase,
+            "content":[{"type":"output_text","text":text}]}})
+        };
+        let expected = "Finished safely";
+        let visible = message("assistant", "commentary", expected);
+        writeln!(log, "{visible}")?;
+        publish(&store, &watch, expected, Delivery::Background)?;
+        let queued = queued_reports(&store, false)?.pop().unwrap();
+        assert_eq!(receive_report(&store, &job().session)?["state"], "empty");
+        let held = locked_report(&store, &queued)?.unwrap();
+        assert_eq!(receive_report(&store, session)?["state"], "busy");
+        drop(held);
+        let offer = receive_report(&store, session)?;
+        assert_eq!(offer["result"], expected);
+        assert_eq!(offer["ticket"], queued.id);
+        assert_eq!(queued_reports(&store, false)?[0].created, queued.created);
+        for row in [
+            message("user", "commentary", expected),
+            message("assistant", "analysis", expected),
+            message("assistant", "commentary", "Finished"),
+            json!({"type":"response_item","payload":{"type":"function_call_output","output":expected}}),
+        ] {
+            writeln!(log, "{row}")?;
+        }
+        write!(log, "{visible}")?;
+        assert_eq!(receive_report(&store, session)?["state"], "pending");
+        writeln!(log)?;
+        let reopened = Store::new(store.home.clone())?;
+        deliver_report(&reopened, &queued)?;
+        assert_eq!(receive_report(&store, session)?["state"], "empty");
+        assert!(pending_reports(&store)?.is_empty());
+        // A later turn's identical text is not a receipt for an unanswered offer.
+        publish(&store, &watch, expected, Delivery::Background)?;
+        assert_eq!(receive_report(&store, session)?["state"], "offered");
+        writeln!(
+            log,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_complete"}})
+        )?;
+        writeln!(log, "{visible}")?;
+        assert_eq!(receive_report(&store, session)?["state"], "pending");
         Ok(())
     }
 
