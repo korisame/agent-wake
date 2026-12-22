@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add native Antigravity Desktop App delivery (`--target agy-app`). Discovers the verified local `language_server` hub (`hub_*.json` + `proc_pidpath`), queries `ConversationService/GetConversation` over loopback HTTP/1.1, waits cleanly while a turn or queued draft is active, wakes idle conversations via `agentapi send-message` as a native `SYSTEM_MESSAGE` (no fake user prompt, no hanging timer), supports `ANTIGRAVITY_CONVERSATION_ID` auto-detection, `agent-wake current`, foreground `await`, `agy_app` in `doctor`, and dashboard review thresholds.
+
+- Observe Beeper `mx_poll_responses` alongside `mx_room_messages` on ordinary `beeper` watches (including vote edits, sender/room/deletion filters, and deduplication). `--per-message` and `--stop-after` message-counting watches keep message-only cursors.
+
 - Wait for launchd to release the listener label before replacing or restoring the service during upgrades.
 
 - Retry background Codex results on writer release even when it happens after turn completion. Let an open turn receive its own deferred result and verify the actual assistant message before clearing it.

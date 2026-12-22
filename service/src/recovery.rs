@@ -127,8 +127,9 @@ pub fn attach(store: &Store, handoff: bool, selected: Option<&str>) -> Result<us
 fn blocked_web(job: &Job, generation: u32, session: Option<&str>) -> Result<()> {
     job.check_generation(Some(generation))?;
     ensure!(
-        job.target == Target::Codex && session == Some(job.session.as_str()),
-        "use the original Codex session"
+        matches!(job.target, Target::Codex | Target::AgyApp)
+            && session == Some(job.session.as_str()),
+        "use the original session"
     );
     ensure!(
         job.phase == Phase::NeedsHost
@@ -182,11 +183,12 @@ pub(super) fn rebind_web(
         let _guard = store.lock("state.lock")?;
         store.get(id)?
     };
-    blocked_web(
-        &before,
-        generation,
-        std::env::var("CODEX_THREAD_ID").ok().as_deref(),
-    )?;
+    let session = match before.target {
+        Target::Codex => std::env::var("CODEX_THREAD_ID").ok(),
+        Target::AgyApp => std::env::var("ANTIGRAVITY_CONVERSATION_ID").ok(),
+        _ => None,
+    };
+    blocked_web(&before, generation, session.as_deref())?;
     let Source::WebBadge(rule) = &before.source else {
         bail!("expected web counter")
     };

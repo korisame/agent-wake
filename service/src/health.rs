@@ -178,7 +178,8 @@ fn snapshot(store: &Store) -> Result<(Value, bool)> {
         "codex_delivery":codex_delivery,"codex_results":reports,"codex_deferred_results":deferred,
         "codex_skill":codex::skill_path(&store.home).is_ok(),
         "hermes":hermes::path(&store.home).is_ok(),
-        "agy":store.home.join(".local/bin/agy").is_file()
+        "agy":store.home.join(".local/bin/agy").is_file(),
+        "agy_app":agy_app::available(&store.home)
     });
     Ok((report, recovering))
 }

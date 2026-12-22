@@ -59,7 +59,7 @@ pub fn snapshot(file: &Path, binding: String) -> Result<Cursor> {
 // Large transcript records can include screenshots or long responses. Stream
 // those through Serde's ignored fields instead of dropping a terminal event.
 // Positional reads avoid moving the buffered scan's shared file offset.
-pub(crate) enum Entry<'a> {
+pub enum Entry<'a> {
     Inline(&'a [u8]),
     Long {
         file: &'a File,

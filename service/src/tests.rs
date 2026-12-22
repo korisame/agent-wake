@@ -1123,3 +1123,122 @@ fn rearm_rechecks_cross_session_cycles_before_changing_generation() -> Result<()
     assert_eq!(s.get(&old.id)?.phase, Phase::Resumed);
     Ok(())
 }
+
+#[test]
+fn agy_target_points_app_conversations_to_agy_app() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempdir()?;
+    let home = d.path();
+    let session = Uuid::new_v4().to_string();
+    let agy_bin = home.join(".local/bin/agy");
+    fs::create_dir_all(agy_bin.parent().unwrap())?;
+    fs::write(&agy_bin, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700))?;
+    let app_conv = home.join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&app_conv)?;
+    fs::write(app_conv.join(format!("{session}.db")), b"")?;
+
+    let mut j = local_signal(home, "probe");
+    j.target = Target::Agy;
+    j.session = session;
+    let err = dispatch::validate(home, &j).unwrap_err().to_string();
+    assert!(err.contains("--target agy-app"), "unexpected error: {err}");
+    Ok(())
+}
+
+#[test]
+fn agy_app_check_chain_rejects_self_cycle() -> Result<()> {
+    use agent_wake::turn::{Harness, Turn};
+    let d = tempdir()?;
+    let s = Store::new(d.path().to_owned())?;
+    let a = Uuid::new_v4().to_string();
+    let mut j = local_signal(&s.home, "");
+    j.source = Source::Turn(Turn {
+        harness: Harness::AgyApp,
+        from_session: a.clone(),
+        from_profile: None,
+        transcript: None,
+    });
+    j.target = Target::AgyApp;
+    j.session = a;
+    assert!(j.check_chain(&[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn beeper_poll_responses_wake_filter_edit_and_deduplicate() -> Result<()> {
+    let d = tempdir()?;
+    let home = d.path();
+    let db = index(home, App::Beeper)?;
+    db.execute_batch(
+        r#"CREATE TABLE threads(threadID TEXT, accountID TEXT);
+           INSERT INTO threads VALUES('room','account'),('elsewhere','other');
+           CREATE TABLE mx_room_messages(id INTEGER PRIMARY KEY, roomID TEXT, eventID TEXT, senderContactID TEXT,
+             isSentByMe INTEGER DEFAULT 0, isDeleted INTEGER DEFAULT 0, isDetached INTEGER DEFAULT 0,
+             timestamp INTEGER DEFAULT 100000, type TEXT DEFAULT 'TEXT');
+           INSERT INTO mx_room_messages(roomID, eventID, senderContactID) VALUES('room', 'old-msg', 'peer');
+           CREATE TABLE mx_poll_responses(roomID TEXT, responseID TEXT, pollEventID TEXT, senderID TEXT,
+             answerIDs JSON, "order" INTEGER, timestamp INTEGER, isEdited INTEGER DEFAULT 0,
+             isDeleted INTEGER DEFAULT 0, isSentByMe INTEGER DEFAULT 0);
+           INSERT INTO mx_poll_responses(roomID, responseID, pollEventID, senderID, answerIDs, "order", timestamp)
+             VALUES('room', 'resp-0', 'poll-1', 'peer', '["a"]', 10, 100000);"#,
+    )?;
+    let src = Source::Beeper {
+        account: "account".into(),
+        chat: "1".into(),
+        sender: Some("peer".into()),
+    };
+    let mut cur = src.snapshot(home, None)?;
+    assert_eq!(cur.poll_position, Some(10));
+    assert!(!src.check(home, &mut cur, 90, false)?);
+
+    // Filtered votes (own, deleted, old timestamp, other room, other sender) must NOT wake.
+    let mut ev = Events::new()?;
+    src.subscribe(home, &cur, &mut ev)?;
+    db.execute_batch(
+        r#"INSERT INTO mx_poll_responses(roomID, responseID, pollEventID, senderID, answerIDs, "order", timestamp, isSentByMe, isDeleted) VALUES
+           ('room', 'own-v', 'poll-1', 'peer', '["a"]', 11, 100000, 1, 0),
+           ('room', 'del-v', 'poll-1', 'peer', '["a"]', 12, 100000, 0, 1),
+           ('room', 'old-v', 'poll-1', 'peer', '["a"]', 13, 1000, 0, 0),
+           ('elsewhere', 'other-room-v', 'poll-1', 'peer', '["a"]', 14, 100000, 0, 0),
+           ('room', 'other-sender-v', 'poll-1', 'other', '["a"]', 15, 100000, 0, 0);"#,
+    )?;
+    assert!(ev.wait(Duration::from_secs(2))?);
+    assert!(!src.check(home, &mut cur, 90, false)?);
+    assert_eq!(cur.poll_position, Some(15));
+    assert!(cur.poll_matches.is_empty());
+
+    // Real vote wakes even with zero new rows in mx_room_messages.
+    db.execute_batch(
+        r#"INSERT INTO mx_poll_responses(roomID, responseID, pollEventID, senderID, answerIDs, "order", timestamp)
+           VALUES('room', 'resp-1', 'poll-1', 'peer', '["b"]', 20, 100000);"#,
+    )?;
+    assert!(src.check(home, &mut cur, 90, false)?);
+    assert_eq!(cur.poll_position, Some(20));
+    assert_eq!(cur.poll_matches.len(), 1);
+    assert!(!src.check(home, &mut cur, 90, false)?);
+
+    // Edited vote (same responseID, higher order) wakes again.
+    db.execute_batch(
+        r#"INSERT INTO mx_poll_responses(roomID, responseID, pollEventID, senderID, answerIDs, "order", timestamp, isEdited)
+           VALUES('room', 'resp-1', 'poll-1', 'peer', '["c"]', 25, 100000, 1);"#,
+    )?;
+    assert!(src.check(home, &mut cur, 90, false)?);
+    assert_eq!(cur.poll_position, Some(25));
+
+    // Legacy index without mx_poll_responses still works cleanly.
+    let d2 = tempdir()?;
+    let home2 = d2.path();
+    let db2 = index(home2, App::Beeper)?;
+    db2.execute_batch(
+        "CREATE TABLE threads(threadID TEXT, accountID TEXT);
+         INSERT INTO threads VALUES('room','account');
+         CREATE TABLE mx_room_messages(id INTEGER PRIMARY KEY, roomID TEXT, eventID TEXT, senderContactID TEXT,
+           isSentByMe INTEGER DEFAULT 0, isDeleted INTEGER DEFAULT 0, isDetached INTEGER DEFAULT 0,
+           timestamp INTEGER DEFAULT 100000, type TEXT DEFAULT 'TEXT');",
+    )?;
+    let mut cur2 = src.snapshot(home2, None)?;
+    assert_eq!(cur2.poll_position, None);
+    assert!(!src.check(home2, &mut cur2, 90, false)?);
+    Ok(())
+}

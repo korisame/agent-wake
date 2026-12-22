@@ -11,7 +11,7 @@ A **source** tells Agent Wake what to observe. A **target** determines who recei
 | Gemini CLI 0.73.0 and GitHub Copilot CLI 1.0.126 | [Native stop hooks](turns.md#native-turn-hooks) | Local tool calls with a test backend | No direct adapter |
 | Grok Build 1.0.77 | [Local event log](turns.md#grok-build) | Local tool search and call with a test backend | No direct adapter |
 | OpenCode 1.19.6 and 2.5.1 | [Local database](turns.md#opencode) | Local tool calls with a test backend in both configuration formats | No direct adapter |
-| Antigravity desktop 2.40.0 | Live, two generations in the same conversation | Depends on the host | No direct adapter |
+| Antigravity desktop 2.42.0 | Live, two generations in the same conversation | Live `await` (matches `ANTIGRAVITY_CONVERSATION_ID`) and MCP | Live native wake via `agentapi send-message` + local `ConversationService` (`SYSTEM_MESSAGE`, idle-first, no fake user prompt) |
 | Antigravity IDE | Parser fixture | Depends on the host | No direct adapter |
 
 “Live” describes the versions and paths exercised on one Mac. These are independent tests. None of these vendors guarantees the stability of private transcript or index schemas.
@@ -182,6 +182,16 @@ An open turn can receive its own oldest deferred result with `agent-wake codex-r
 - **Another local wake during a turn.** The handler can rearm before replying. Agent Wake serializes its own clients per Codex session through a private advisory file lock. The second delivery waits until the previous client exits. It then verifies the watch and its deadline again. Other sessions and the state lock remain available.
 - **Exclusive desktop writer.** Only a specific active-writer error for the right thread enables `thread/queue/add`. The queue receives a skill selection with no text. A technical user record can still exist in the transcript. In the tested desktop build this left the visible response and standard duration markers. `current` checks the current turn, skill path and per-generation identifier. The queue is experimental and the host decides when to run it.
 - **Uncertain delivery.** A lost acknowledgement after submission requires a history check. The adapter has no fallback that pastes a long prompt into the conversation.
+
+### Antigravity Desktop App
+
+Use `--target agy-app` inside an Antigravity Desktop App conversation (reads `ANTIGRAVITY_CONVERSATION_ID` automatically) or pass `--target agy-app --session "$conversation"` with the exact canonical conversation UUID. Do not confuse it with `--target agy`, which targets Antigravity CLI (`~/.gemini/antigravity-cli/conversations/`).
+
+The adapter discovers only live, owner-private (`0600`) `hub_*.json` entries in `~/.gemini/antigravity/daemon/`, checks process ownership and birth time, verifies via `proc_pidpath` that the executable ends with `/Antigravity.app/Contents/Resources/bin/language_server`, and queries `POST http://127.0.0.1:<port>/product.v1.ConversationService/GetConversation` directly over loopback HTTP/1.1. The CSRF token is sent only in the HTTP header and subprocess environment (`ANTIGRAVITY_CSRF_TOKEN`), never on argv.
+
+Before sending, delivery acquires a per-session advisory lock, waits cleanly via `kqueue` while the conversation is `RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`, performs a short idle settle check so queued user drafts go first, and honors an open in-turn `agent-wake await "$id" --generation "$gen"` (matching `ANTIGRAVITY_CONVERSATION_ID`). When idle, it wakes the conversation with `<language_server> agentapi send-message --title="Agent Wake" <conversation> <message>`. This delivers a native `SYSTEM_MESSAGE` (no fake `USER_INPUT` bubble), runs inside the conversation's existing context and permissions, and verifies the marker plus turn completion in `transcript.jsonl`.
+
+The conversation stays `RUN_STATE_IDLE` while armed (no hanging timer or polling cron). On wake, run `agent-wake show "$id"` (or `agent-wake current`), verify the real source, then call `rearm` or `finish` on that exact generation. Check `agy_app` in `agent-wake doctor`.
 
 ### Antigravity CLI
 

@@ -68,14 +68,21 @@ pub fn validate(home: &Path, job: &Job) -> Result<()> {
         }
         Target::Agy => {
             ensure!(
-                home.join(".local/bin/agy").is_file()
-                    && home
-                        .join(".gemini/antigravity-cli/conversations")
-                        .join(format!("{}.db", job.session))
-                        .is_file(),
-                "local Antigravity CLI conversation required"
+                home.join(".local/bin/agy").is_file(),
+                "Antigravity CLI not installed"
             );
+            if !home
+                .join(".gemini/antigravity-cli/conversations")
+                .join(format!("{}.db", job.session))
+                .is_file()
+            {
+                if agy_app::has_conversation(home, &job.session) {
+                    bail!("conversation belongs to Antigravity App, use --target agy-app");
+                }
+                bail!("local Antigravity CLI conversation required");
+            }
         }
+        Target::AgyApp => agy_app::validate(home, job)?,
     }
     Ok(())
 }
@@ -118,6 +125,7 @@ pub fn send(home: &Path, job: &Job) -> Result<Outcome> {
     };
     match job.target {
         Target::Codex => return codex::send(home, job),
+        Target::AgyApp => return agy_app::send(home, job),
         Target::Wait => bail!("a local wait cannot dispatch"),
         Target::Hermes => {
             if validate_common(home, job).is_err() {

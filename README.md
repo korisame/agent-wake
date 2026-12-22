@@ -141,6 +141,7 @@ For a recurring Mail watch, [review a sender and subject once](docs/quiet.md). W
 | Client | Wait in the current turn | Resume a specific session |
 | --- | --- | --- |
 | Codex | CLI or scoped MCP | `--target codex` supports [background processing](docs/clients.md#codex-desktop-and-cli), same-turn waits and direct delivery |
+| Antigravity Desktop App | CLI (`await`) or scoped MCP | [`--target agy-app`](docs/clients.md#antigravity-desktop-app) reads `ANTIGRAVITY_CONVERSATION_ID`, waits for idle/queue safety, and wakes natively via `SYSTEM_MESSAGE` |
 | Antigravity CLI | CLI or scoped MCP | `--target agy` uses a two-word trigger and a private receipt file |
 | Hermes | CLI or scoped MCP with your chosen provider | [`--target hermes`](docs/clients.md#direct-hermes-delivery) resumes a compatible, verified local oneshot session with its own profile, provider and model |
 | Claude Code | CLI or scoped MCP | Use an active caller. Direct background dispatch is unavailable |

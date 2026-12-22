@@ -127,6 +127,10 @@ pub struct Cursor {
     #[serde(default)]
     pub matches: Vec<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_position: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poll_matches: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<crate::web_badge::Reading>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub awaiting_labels: Vec<i64>,
@@ -201,6 +205,17 @@ pub fn mark(c: &Connection, app: App) -> Result<i64> {
         App::Mail => "SELECT coalesce(max(rowid),0) FROM messages",
     };
     Ok(c.query_row(sql, [], |r| r.get(0))?)
+}
+fn beeper_poll_mark(c: &Connection) -> Result<Option<i64>> {
+    if !c.table_exists(None, "mx_poll_responses")? {
+        return Ok(None);
+    }
+    let mark: i64 = c.query_row(
+        r#"SELECT coalesce(max("order"), 0) FROM mx_poll_responses"#,
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(Some(mark))
 }
 pub(crate) fn fingerprint(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
@@ -536,10 +551,16 @@ impl Source {
         let max = mark(&db, app)?;
         let position = after.unwrap_or(max);
         ensure!((0..=max).contains(&position), "invalid cursor");
+        let poll_position = if matches!(self, Self::Beeper { .. }) {
+            beeper_poll_mark(&db)?
+        } else {
+            None
+        };
         Ok(Cursor {
             position,
             binding,
             stamp,
+            poll_position,
             ..Default::default()
         })
     }
@@ -574,10 +595,9 @@ impl Source {
                 db.execute_batch("BEGIN")?;
                 let mark = mark(&db, app)?;
                 ensure!(mark >= cur.position, "source index reset");
-                let mut hits = vec![];
                 match self {
                     Self::BeeperRequests { account } => {
-                        return crate::requests::check(&db, account, cur, mark, since);
+                        crate::requests::check(&db, account, cur, mark, since)
                     }
                     Self::Beeper {
                         account,
@@ -586,30 +606,61 @@ impl Source {
                     } => {
                         let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE accountID=?1 AND threadID=?2 AND (threadID=?3 OR CAST(rowid AS TEXT)=?3))",params![account,cur.binding,chat],|r|r.get(0))?;
                         ensure!(bound, "chat binding changed");
-                        if mark == cur.position {
-                            return Ok(false);
-                        }
-                        let mut stmt=db.prepare("SELECT id,eventID FROM mx_room_messages NOT INDEXED
-                         WHERE id>?1 AND roomID=?2 AND isSentByMe=0 AND isDeleted=0 AND isDetached=0
-                         AND timestamp>=?3 AND (?4 IS NULL OR senderContactID=?4)
-                         AND type NOT IN ('HIDDEN','MEMBERSHIP','REACTION','NOTICE','REDACTION','TYPING','READ_RECEIPT')
-                         ORDER BY id ASC LIMIT 129")?;
-                        let mut rows = stmt.query(params![
-                            cur.position,
-                            cur.binding,
-                            since.saturating_mul(1000),
-                            sender
-                        ])?;
-                        while let Some(row) = rows.next()? {
-                            hits.push((row.get(0)?, row.get(1)?));
-                        }
+                        let msg_hit = if mark > cur.position {
+                            let mut hits = vec![];
+                            let mut stmt=db.prepare("SELECT id,eventID FROM mx_room_messages NOT INDEXED
+                             WHERE id>?1 AND roomID=?2 AND isSentByMe=0 AND isDeleted=0 AND isDetached=0
+                             AND timestamp>=?3 AND (?4 IS NULL OR senderContactID=?4)
+                             AND type NOT IN ('HIDDEN','MEMBERSHIP','REACTION','NOTICE','REDACTION','TYPING','READ_RECEIPT')
+                             ORDER BY id ASC LIMIT 129")?;
+                            let mut rows = stmt.query(params![
+                                cur.position,
+                                cur.binding,
+                                since.saturating_mul(1000),
+                                sender
+                            ])?;
+                            while let Some(row) = rows.next()? {
+                                hits.push((row.get(0)?, row.get(1)?));
+                            }
+                            cur.observe(mark, hits)
+                        } else {
+                            false
+                        };
+                        let poll_hit = if let Some(last_poll) = cur.poll_position
+                            && let Some(poll_mark) = beeper_poll_mark(&db)?
+                        {
+                            ensure!(poll_mark >= last_poll, "source poll index reset");
+                            if poll_mark > last_poll {
+                                let mut stmt = db.prepare(
+                                    r#"SELECT "order", responseID, rowid FROM mx_poll_responses NOT INDEXED
+                                     WHERE "order">?1 AND roomID=?2 AND isSentByMe=0 AND isDeleted=0
+                                     AND timestamp>=?3 AND (?4 IS NULL OR senderID=?4)
+                                     ORDER BY "order" ASC LIMIT 129"#,
+                                )?;
+                                let mut rows = stmt.query(params![
+                                    last_poll,
+                                    cur.binding,
+                                    since.saturating_mul(1000),
+                                    sender
+                                ])?;
+                                let mut poll_hits = vec![];
+                                while let Some(row) = rows.next()? {
+                                    poll_hits.push((row.get(0)?, row.get(1)?, row.get(2)?));
+                                }
+                                cur.observe_polls(poll_mark, poll_hits)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        Ok(msg_hit || poll_hit)
                     }
                     Self::Mail { .. } | Self::MailSet(_) => {
-                        return Folders::bind(&db, self)?.check(&db, self, cur, mark, since);
+                        Folders::bind(&db, self)?.check(&db, self, cur, mark, since)
                     }
                     _ => unreachable!(),
                 }
-                Ok(cur.observe(mark, hits))
             }
         }
     }
@@ -643,6 +694,36 @@ impl Cursor {
             return false;
         }
         self.matches = fresh;
+        true
+    }
+    pub fn observe_polls(&mut self, poll_mark: i64, hits: Vec<(i64, String, i64)>) -> bool {
+        if self.recent.is_empty()
+            && let Some(last) = &self.last
+        {
+            self.recent.push(last.clone());
+        }
+        let mut fresh = vec![];
+        let next_pos = if hits.len() > 128 {
+            hits[127].0
+        } else {
+            poll_mark
+        };
+        for (order, response_id, rowid) in hits.into_iter().take(128) {
+            let hash = fingerprint(&format!("poll:{response_id}:{order}"));
+            if self.recent.contains(&hash) {
+                continue;
+            }
+            self.last = Some(hash.clone());
+            self.recent.push(hash);
+            fresh.push(rowid);
+        }
+        let old = self.recent.len().saturating_sub(128);
+        self.recent.drain(..old);
+        self.poll_position = Some(next_pos);
+        if fresh.is_empty() {
+            return false;
+        }
+        self.poll_matches = fresh;
         true
     }
 }

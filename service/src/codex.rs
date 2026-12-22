@@ -12,7 +12,7 @@ pub(super) use background::{
 
 #[path = "codex_foreground.rs"]
 mod foreground;
-pub(super) use foreground::{acknowledge, wait};
+pub(super) use foreground::{acknowledge, deliver as deliver_foreground, wait};
 
 const SKILL: &str = "agent-wake";
 const MARKER: &str = "<!-- agent-wake:skill-event-v1 -->";

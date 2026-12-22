@@ -313,6 +313,10 @@ impl Store {
                 .and_then(|id| uuid(id).ok())
                 .is_some()
                 || name
+                    .strip_prefix("agy-app-run-")
+                    .and_then(|id| uuid(id).ok())
+                    .is_some()
+                || name
                     .strip_prefix("await-")
                     .and_then(|s| s.strip_suffix(".lock"))
                     .and_then(|id| uuid(id).ok())
@@ -556,6 +560,10 @@ impl Store {
         j.emitted = false;
         j.generation = j.generation.checked_add(1).context("generation overflow")?;
         j.cursor.matches.clear();
+        j.cursor.poll_matches.clear();
+        if j.delivery.is_some() {
+            j.cursor.poll_position = None;
+        }
         if let Some(badge) = j.cursor.badge.as_mut() {
             badge.rearm()?;
         }

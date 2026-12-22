@@ -171,6 +171,14 @@ enum DashboardTests {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let codexMatched = try decoder.decode(Watch.self, from: codexMatchedData)
+        let agyAppMatchedData = try JSONSerialization.data(withJSONObject: [
+            "id": "44444444-034a-43a3-a492-000000000001", "generation": 1,
+            "source": "signal", "target": "agy_app", "phase": "matched",
+            "since": now - 1200, "changed": now - 300, "at": now - 300, "skipped": 0
+        ] as [String:Any])
+        let agyAppMatched = try decoder.decode(Watch.self, from: agyAppMatchedData)
+        require(agyAppMatched.destination == "Antigravity App" && agyAppMatched.needsReview(now+901),
+                "agy_app matched target label and review threshold")
         func inbox(_ access: String, issue: String? = nil) throws -> Watch {
             var row: [String:Any] = [
                 "id":"11111111-034a-43a3-a492-000000000001", "generation":2,

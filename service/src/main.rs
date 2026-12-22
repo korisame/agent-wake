@@ -7,6 +7,7 @@ macro_rules! output {
 }
 
 mod agy;
+mod agy_app;
 mod agy_usage;
 mod artifact;
 mod bridge;
@@ -192,7 +193,7 @@ enum Action {
         #[arg(long,default_value_t=0,value_parser=duration::seconds::<0, 300>)]
         wait: u64,
     },
-    /// Verify the current Codex skill selection or temporary worker binding.
+    /// Verify the current Codex skill selection, temporary worker binding, or Antigravity App wake.
     Current,
     /// Check the optional separately consented Mail reader, without exposing messages.
     ReaderCheck,
@@ -352,6 +353,8 @@ enum Index {
 enum Target {
     Codex,
     Agy,
+    /// Antigravity Desktop App conversation woken via the local language_server hub.
+    AgyApp,
     /// Dedicated Hermes oneshot pinned to its provider and profile.
     Hermes,
     Wait,
@@ -467,7 +470,8 @@ impl Job {
 
     fn awaiting_review(&self) -> bool {
         matches!(self.phase, Phase::Queued | Phase::Resumed)
-            || (self.target == Target::Codex && self.phase == Phase::Matched)
+            || (matches!(self.target, Target::Codex | Target::AgyApp)
+                && self.phase == Phase::Matched)
     }
 
     fn mark_emitted(&mut self, ending: Option<agent_wake::turn::Ending>) -> Result<()> {
@@ -570,6 +574,7 @@ impl Job {
             let target = match j.target {
                 Target::Codex => Harness::Codex,
                 Target::Agy => Harness::Agy,
+                Target::AgyApp => Harness::AgyApp,
                 Target::Hermes => Harness::Hermes,
                 Target::Wait => return None,
             };
@@ -1041,7 +1046,16 @@ fn main() -> Result<()> {
                 config,
             );
         }
-        Action::Current => output!("{}", serde_json::to_string(&codex::current(&store)?)?),
+        Action::Current => {
+            let job = if std::env::var_os("CODEX_THREAD_ID").is_some() {
+                codex::current(&store)?
+            } else if std::env::var_os("ANTIGRAVITY_CONVERSATION_ID").is_some() {
+                agy_app::current(&store)?
+            } else {
+                bail!("Codex or Antigravity App session required")
+            };
+            output!("{}", serde_json::to_string(&job)?);
+        }
         Action::ReaderCheck => {
             let peer = bridge::Peer::start(&home, None)?;
             output!(
@@ -1155,6 +1169,11 @@ fn main() -> Result<()> {
                 Target::Agy => {
                     uuid(&session.context("use the exact Antigravity CLI conversation ID")?)?
                 }
+                Target::AgyApp => uuid(
+                    &session
+                        .or_else(|| std::env::var("ANTIGRAVITY_CONVERSATION_ID").ok())
+                        .context("explicit Antigravity App conversation required")?,
+                )?,
             };
             ensure!(
                 until.is_none_or(|t| t > now()),
@@ -1212,6 +1231,9 @@ fn main() -> Result<()> {
             dispatch::validate(&home, &job)?;
             let _lease = job.source.app().map(|a| a.acquire(&home)).transpose()?;
             job.cursor = listen::bind(&mut job.source, &home, after, job.delivery.is_some())?;
+            if job.delivery.is_some() {
+                job.cursor.poll_position = None;
+            }
             {
                 let _guard = store.lock("state.lock")?;
                 store.repair()?;

@@ -8,13 +8,25 @@ fn name(job: &Job) -> String {
 }
 
 fn owner(job: &Job, generation: Option<u32>, session: Option<&str>) -> bool {
-    job.target == Target::Codex
+    matches!(job.target, Target::Codex | Target::AgyApp)
         && generation == Some(job.generation)
         && session == Some(job.session.as_str())
 }
 
+fn session_for_target(target: Target) -> Option<String> {
+    match target {
+        Target::Codex => std::env::var("CODEX_THREAD_ID").ok(),
+        Target::AgyApp => std::env::var("ANTIGRAVITY_CONVERSATION_ID").ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn wait(store: &Store, id: &str, timeout: u64, generation: Option<u32>) -> Result<Job> {
-    let session = std::env::var("CODEX_THREAD_ID").ok();
+    let target = {
+        let _state = store.lock("state.lock")?;
+        store.get(id)?.target
+    };
+    let session = session_for_target(target);
     wait_for(store, id, timeout, generation, session.as_deref())
 }
 
@@ -62,9 +74,9 @@ fn wait_for(
     result
 }
 
-pub(super) fn deliver(store: &Store, job: &Job) -> Result<bool> {
+pub(crate) fn deliver(store: &Store, job: &Job) -> Result<bool> {
     let _state = store.lock("state.lock")?;
-    if job.target != Target::Codex
+    if !matches!(job.target, Target::Codex | Target::AgyApp)
         || job.phase != Phase::Dispatching
         || job.until.is_some_and(|end| end <= now())
         || store.get(&job.id)? != *job
@@ -182,6 +194,10 @@ mod tests {
         let mut other = j.clone();
         other.target = Target::Wait;
         assert!(!owner(&other, gen_id, session));
+        let mut agy = j.clone();
+        agy.target = Target::AgyApp;
+        assert!(owner(&agy, gen_id, session));
+        assert!(!owner(&agy, gen_id, Some("other")));
         store.save(&j)?;
         assert!(wait_for(&store, &j.id, 0, gen_id, session).is_err());
         assert!(!store.root.join(name(&j)).exists());

@@ -220,6 +220,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         }
         candidates.begin_foreground();
         let prev_position = cursor.position;
+        let prev_poll_position = cursor.poll_position;
         let prev_labels = cursor.awaiting_labels.len();
         let prev_requests = cursor.requests.clone();
         let matched = match &source {
@@ -275,6 +276,7 @@ fn wait(home: &Path, options: Options) -> Result<bool> {
         // Drain subsequent pages before reporting ready or blocking on kqueue.
         if source.messages()
             && (cursor.position > prev_position
+                || cursor.poll_position > prev_poll_position
                 || cursor.awaiting_labels.len() < prev_labels
                 || cursor.requests != prev_requests)
         {

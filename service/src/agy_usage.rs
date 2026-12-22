@@ -219,7 +219,10 @@ pub(super) fn follow(store: &Store, options: Follow) -> Result<()> {
             "expected an agy-usage watch"
         );
         ensure!(
-            watch.target != Target::Agy || watch.session != source.from_session,
+            !(matches!(
+                (source.harness, watch.target),
+                (Harness::Agy, Target::Agy) | (Harness::AgyApp, Target::AgyApp)
+            ) && watch.session == source.from_session),
             "cannot follow the destination"
         );
         ensure!(
