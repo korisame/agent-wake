@@ -7,12 +7,15 @@ description: Wait for events on macOS, resume an exact session or use wait_for_e
 ## Quick card (run before asking a human to reply "done")
 
 **1. Manual browser sign-in, CAPTCHA or 2FA (`handoff`, macOS):**
-When a browser tool reports an auth gate (or `/login`, `/signin`, password field, CAPTCHA) and you have the browser PID, exact HTTPS origin and a known public return control:
+For an authentication step, identify the browser PID, exact HTTPS origin and public return control before registering.
+
+Confirm the exact case-sensitive accessible name and role on the destination page in the same browser, using a current or previously verified accessibility observation. A menu item (`AXMenuItem`) cannot satisfy a link watch. Choose a public `AXLink`, `AXButton` or `AXHeading` and pass the corresponding `--role` to both commands. `waiting` checks only the initial state. If the destination control is unknown, keep manual handback. If the person reports completion while the watch is still armed, inspect the original tab and account immediately. When completion is verified, finish the stale watch and record the working public control for future use.
 
 ```sh
-~/.local/bin/agent-wake handoff-check --pid "$PID" --origin "https://example.org" --ready "Open project"
+set -- --pid "$PID" --origin "https://example.org" --role link --ready "Open project"
+~/.local/bin/agent-wake handoff-check "$@"
 # Target: --target codex | --target agy --session <CONVERSATION_ID> | --target wait
-~/.local/bin/agent-wake watch --target wait handoff --pid "$PID" --origin "https://example.org" --ready "Open project"
+~/.local/bin/agent-wake watch --target wait handoff "$@"
 ~/.local/bin/agent-wake show "$ID"   # confirm state: armed
 ```
 
