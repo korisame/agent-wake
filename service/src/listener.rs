@@ -151,6 +151,7 @@ pub(super) fn serve(store: Store) -> Result<()> {
         codex_turns.retain(|session, _| queued.iter().any(|report| &report.session == session));
         let mut started_publisher = false;
         let mut next_publication = None::<Instant>;
+        let mut writer_releases = HashMap::new();
         let mut seen = HashSet::new();
         for report in queued {
             if !seen.insert(report.session.clone()) {
@@ -182,6 +183,16 @@ pub(super) fn serve(store: Store) -> Result<()> {
                 .or_insert((0, Instant::now()));
             let now = Instant::now();
             if retries.1 > now {
+                // Desktop can retain its writer long after task_complete.
+                // An unlock only shortens the backoff for that exact report.
+                // The normal queue, resume and receipt checks still apply.
+                let lock = store
+                    .home
+                    .join(".codex/thread-writer-locks")
+                    .join(format!("{}.lock", report.session));
+                if let Ok(key) = ev.watch_unlock(&lock) {
+                    writer_releases.insert(key, report.id);
+                }
                 next_publication =
                     Some(next_publication.map_or(retries.1, |next| next.min(retries.1)));
                 continue;
@@ -473,7 +484,13 @@ pub(super) fn serve(store: Store) -> Result<()> {
             {
                 duration = duration.min(deadline.saturating_duration_since(Instant::now()));
             }
-            if ev.wait(candidates.timeout(duration))? && has_beeper {
+            let (changed, unlocked) = ev.wait_with_unlock(candidates.timeout(duration))?;
+            if let Some(id) = unlocked.and_then(|key| writer_releases.get(&key))
+                && let Some(retry) = publication_retries.get_mut(id)
+            {
+                *retry = (0, Instant::now());
+            }
+            if changed && has_beeper {
                 settle = Some(Instant::now() + Duration::from_millis(100));
             }
         }

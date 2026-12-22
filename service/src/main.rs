@@ -72,6 +72,9 @@ enum Action {
     },
     /// Inspect local results. Acknowledge only an exact, reviewed report.
     CodexResults {
+        /// Offer the oldest deferred answer to its own open Codex turn.
+        #[arg(long, conflicts_with_all = ["session", "acknowledge"])]
+        receive: bool,
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
@@ -975,9 +978,15 @@ fn main() -> Result<()> {
     let store = Store::new(home.clone())?;
     match args.command {
         Action::CodexResults {
+            receive,
             session,
             acknowledge,
         } => {
+            if receive {
+                let session = std::env::var("CODEX_THREAD_ID").context("Codex session required")?;
+                output!("{}", codex::receive_report(&store, &session)?);
+                return Ok(());
+            }
             return codex::read_reports(&store, session, acknowledge);
         }
         Action::CodexDelivery { mode } => {

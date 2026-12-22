@@ -66,6 +66,16 @@ same_helper() {
 registered_here() {
   launchctl print "$scope/$label" | sed 's/^[[:space:]]*//' | grep -Fx "program = $exe"
 }
+wait_for_unload() {
+  # bootout can return while the old listener is releasing its client
+  # leases. launchd still owns the label until that exit completes.
+  remaining=110
+  while launchctl print "$scope/$label" >/dev/null 2>&1; do
+    [ "$remaining" -gt 0 ] || return 1
+    remaining=$((remaining - 1))
+    sleep 1
+  done
+}
 mkdir "$base/.maintenance" || die 'Another install or recovery is pending'
 stage="$base/.maintenance"
 rollback=no
@@ -83,7 +93,12 @@ cleanup() {
     restore old-plist "$plist"
     restore old-helper "$helper"
     restore old-manifest "$manifest"
-    if [ "$loaded" = yes ]; then launchctl bootstrap "$scope" "$plist"; fi
+    if [ "$loaded" = yes ]; then
+      if ! wait_for_unload || ! launchctl bootstrap "$scope" "$plist"; then
+        echo 'Restored files but could not register the previous listener' >&2
+        result=1
+      fi
+    fi
   fi
   rm -f "$stage/new-plist" "$stage/new-exe" "$stage/new-manifest" "$stage/old-plist" "$stage/old-exe" "$stage/old-manifest" "$stage/new-helper" "$stage/old-helper"
   rmdir "$stage"
@@ -165,6 +180,7 @@ if [ "$bundled" = yes ]; then install -m 700 "$limit" "$stage/new-helper"; fi
 if [ "$action" = install ]; then install -m 700 "$bin" "$stage/new-exe"; fi
 if [ "$loaded" = yes ]; then launchctl bootout "$scope/$label"; fi
 rollback=yes
+if [ "$loaded" = yes ]; then wait_for_unload || die 'Previous listener still registered'; fi
 if [ "$handoff" = yes ];then
   # The old observer processes may still record arrivals but cannot dispatch.
   # Take the service lock once before replacing the listener.

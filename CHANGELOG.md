@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Wait for launchd to release the listener label before replacing or restoring the service during upgrades.
+
+- Retry background Codex results on writer release even when it happens after turn completion. Let an open turn receive its own deferred result and verify the actual assistant message before clearing it.
+
 - Add an optional sign-in origin to web inbox counters. Wake once when sign-in is required and again when the pinned inbox returns, including at the same unread count. Report a lost browser separately after a restart. Show each state in the dashboard.
 
 - Preserve active waits and pending deliveries when the installer cannot read either queue.

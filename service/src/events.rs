@@ -91,6 +91,18 @@ impl Events {
         self.files.push(file);
         Ok(())
     }
+    /// Advisory unlock is independent of file contents. Never acquire (or
+    /// release) the writer's lock ourselves. The key lives for this wait only.
+    pub fn watch_unlock(&mut self, path: &Path) -> Result<usize> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)?;
+        let key = file.as_raw_fd() as usize;
+        self.register(key, libc::EVFILT_VNODE, libc::NOTE_FUNLOCK)?;
+        self.files.push(file);
+        Ok(key)
+    }
     pub fn optional(&mut self, path: &Path) -> Result<()> {
         self.watch(
             path.parent()
@@ -124,6 +136,9 @@ impl Events {
         self.register(signal as usize, libc::EVFILT_SIGNAL, 0)
     }
     pub fn wait(&self, limit: Duration) -> Result<bool> {
+        Ok(self.wait_with_unlock(limit)?.0)
+    }
+    pub fn wait_with_unlock(&self, limit: Duration) -> Result<(bool, Option<usize>)> {
         let t = libc::timespec {
             tv_sec: limit.as_secs().min(i64::MAX as u64) as _,
             tv_nsec: limit.subsec_nanos() as _,
@@ -143,17 +158,39 @@ impl Events {
         if count < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
-                return Ok(true);
+                return Ok((true, None));
             }
             return Err(e.into());
         }
         if count == 0 {
-            return Ok(false);
+            return Ok((false, None));
         }
         // SAFETY: kevent returned one event into the supplied slot.
-        if unsafe { out.assume_init() }.flags & libc::EV_ERROR != 0 {
+        let event = unsafe { out.assume_init() };
+        if event.flags & libc::EV_ERROR != 0 {
             bail!("event subscription failed")
         }
-        Ok(true)
+        let unlocked = event.filter == libc::EVFILT_VNODE && event.fflags & libc::NOTE_FUNLOCK != 0;
+        Ok((true, unlocked.then_some(event.ident)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_release_is_not_a_file_write() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        file.as_file().try_lock()?;
+        let mut events = Events::new()?;
+        let key = events.watch_unlock(file.path())?;
+        assert_eq!(events.wait_with_unlock(Duration::ZERO)?, (false, None));
+        file.as_file().unlock()?;
+        assert_eq!(
+            events.wait_with_unlock(Duration::from_secs(2))?,
+            (true, Some(key))
+        );
+        Ok(())
     }
 }

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 mod background;
 pub(super) use background::{
     Delivery, deliver_report, delivery, outbox, pending_reports, publishing, queued_reports,
-    read_reports,
+    read_reports, receive_report,
 };
 
 #[path = "codex_foreground.rs"]
