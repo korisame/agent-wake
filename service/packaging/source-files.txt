@@ -87,6 +87,7 @@ service/src/handoff.rs
 service/src/health.rs
 service/src/hermes.rs
 service/src/hermes/binding.rs
+service/src/http_json.rs
 service/src/ipc.rs
 service/src/journal.rs
 service/src/lib.rs
