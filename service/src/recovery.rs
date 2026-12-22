@@ -88,6 +88,23 @@ fn transfer_mail(store: &Store, id: &str) -> Result<bool> {
     replace(store, &before)?;
     Ok(true)
 }
+fn should_attach(job: &Job, handoff: bool, selected: Option<&str>, reader_alive: bool) -> bool {
+    if selected.is_some_and(|id| id != job.id) {
+        return false;
+    }
+    if handoff && job.phase == Phase::NeedsHost {
+        return false;
+    }
+    if job.phase == Phase::Dispatching || job.until.is_some_and(|t| t <= now()) {
+        return false;
+    }
+    handoff
+        || job.phase == Phase::NeedsHost
+        || (job.phase == Phase::Retrying
+            && (selected.is_some() || job.source.counter_pid().is_none()))
+        || (job.reader.is_some() && !reader_alive)
+}
+
 pub fn attach(store: &Store, handoff: bool, selected: Option<&str>) -> Result<usize> {
     if !handoff
         && let Some(id) = selected
@@ -105,16 +122,7 @@ pub fn attach(store: &Store, handoff: bool, selected: Option<&str>) -> Result<us
     let ev = Events::new()?;
     let mut count = 0;
     for job in store.jobs(true)? {
-        if selected.is_some_and(|id| id != job.id) {
-            continue;
-        }
-        if handoff && job.phase == Phase::NeedsHost {
-            continue;
-        }
-        if job.phase == Phase::Dispatching || job.until.is_some_and(|t| t <= now()) {
-            continue;
-        }
-        if handoff || job.phase == Phase::NeedsHost || (job.reader.is_some() && !alive(&job, &ev)) {
+        if should_attach(&job, handoff, selected, alive(&job, &ev)) {
             replace(store, &job)?;
             count += 1;
         }
@@ -358,6 +366,74 @@ mod web_rebind_tests {
             assert_eq!(reading.previous, Some(old));
         }
         assert_eq!(job.cursor.badge.unwrap().count, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn attach_predicate_covers_retrying_without_stealing_pinned_counters() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut wa = crate::tests::local_signal(dir.path(), "wa");
+        wa.source = Source::Whatsapp {
+            chat_key: "a".repeat(64),
+        };
+        wa.phase = Phase::Retrying;
+        wa.fault = Some("host source".into());
+        assert!(should_attach(&wa, false, None, true));
+
+        let mut badge = inbox_counter(dir.path())?;
+        badge.phase = Phase::Retrying;
+        assert!(!should_attach(&badge, false, None, true));
+        assert!(should_attach(&badge, false, Some(&badge.id), true));
+
+        let mut armed = wa.clone();
+        armed.phase = Phase::Armed;
+        assert!(!should_attach(&armed, false, None, true));
+
+        let mut needs_host = wa.clone();
+        needs_host.phase = Phase::NeedsHost;
+        assert!(should_attach(&needs_host, false, None, true));
+        assert!(!should_attach(&needs_host, true, None, true));
+
+        let mut dispatching = wa.clone();
+        dispatching.phase = Phase::Dispatching;
+        assert!(!should_attach(&dispatching, false, None, true));
+
+        let mut expired = wa.clone();
+        expired.until = Some(now() - 1);
+        assert!(!should_attach(&expired, false, None, true));
+        Ok(())
+    }
+
+    #[test]
+    fn attach_replaces_live_retrying_watch_preserving_cursor_and_generation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path().to_owned())?;
+        let mut job = crate::tests::local_signal(&store.home, "retrying-signal");
+        job.target = Target::Wait;
+        job.phase = Phase::Retrying;
+        job.fault = Some("host source".into());
+        job.attempts = 5;
+        job.retry = now() + 600;
+        job.generation = 4;
+        job.cursor.position = 25044;
+        let pid = std::process::id();
+        job.reader = Some(pid);
+        job.runtime.boot = boot()?.to_owned();
+        job.runtime.birth = Some(birth(pid)?);
+        let prev_restored = job.runtime.restored;
+        store.save(&job)?;
+
+        let count = attach(&store, false, None)?;
+        assert_eq!(count, 1);
+
+        let updated = store.get(&job.id)?;
+        assert_eq!(updated.phase, Phase::Starting);
+        assert_eq!(updated.fault, None);
+        assert_eq!(updated.attempts, 0);
+        assert_eq!(updated.retry, 0);
+        assert_eq!(updated.generation, 4);
+        assert_eq!(updated.cursor.position, 25044);
+        assert_eq!(updated.runtime.restored, prev_restored + 1);
         Ok(())
     }
 }

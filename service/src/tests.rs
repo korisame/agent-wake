@@ -687,7 +687,7 @@ fn duplicate_registration_rejects_replaced_bindings_but_keeps_progress() -> Resu
     Ok(())
 }
 
-fn local_signal(home: &Path, name: &str) -> Job {
+pub(super) fn local_signal(home: &Path, name: &str) -> Job {
     Job {
         id: Uuid::new_v4().to_string(),
         session: String::new(),
